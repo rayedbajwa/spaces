@@ -44,7 +44,6 @@ const EXCLUDE_PATTERNS: Array<[RegExp, string]> = [
   [/-\d{8}$|-\d{4}-\d{2}-\d{2}$|-\d{4}$/, 'dated snapshot (the alias is routed instead)'],
   [/chat-latest|latest$/i, 'floating alias'],
   [/free$/i, 'free tier (rate-limited)'],
-  [/:batch$|:floor$|:nitro$|:extended$|:thinking$|:online$/i, 'OpenRouter variant (the base model is routed instead)'],
   [/gpt-oss|gpt-3\.5|^gpt-4$|gpt-4-turbo|gpt-4\.1|gpt-4o/i, 'previous generation'],
   [/claude-3|claude-opus-4$|claude-sonnet-4$|claude-opus-4\.1|claude-opus-4-1/i, 'previous generation'],
   [/^o[134](-|$)/i, 'previous generation'],
@@ -70,9 +69,7 @@ export function sizeHintOf(id: string): SizeHint {
 
 export function describeCatalogModel(model: { provider: string; id: string; name: string; reasoning: boolean; cost: { input: number; output: number; cacheRead?: number; cacheWrite?: number }; contextWindow: number; maxTokens: number; input?: string[] }): CatalogModel {
   const spec = `${model.provider}/${model.id}`
-  // OpenRouter ids carry the vendor ("openai/o3"); the patterns match the model's own name.
-  const base = model.id.split('/').pop() ?? model.id
-  const excluded = EXCLUDE_PATTERNS.find(([re]) => re.test(base))?.[1]
+  const excluded = EXCLUDE_PATTERNS.find(([re]) => re.test(model.id))?.[1]
     ?? (model.input && !model.input.includes('text') ? 'no text input' : undefined)
     ?? (model.cost.input <= 0 && model.cost.output <= 0 ? 'no price data' : undefined)
   return {

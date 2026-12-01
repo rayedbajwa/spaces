@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LoadingBlock, SkeletonRows } from './loading'
 import { json } from './auth'
+import { OPENROUTER_ROUTING_SETTINGS } from '../lib/provider-error'
 
 /**
  * Organization → Models: automatic routing per provider, tuned by policy.
@@ -120,6 +121,90 @@ function ProviderKeysCard({ canEdit, onChanged }: { canEdit: boolean; onChanged:
   )
 }
 
+/**
+ * OpenRouter routes every request itself: its Auto Router picks the model and
+ * the reasoning effort, within the allowed models and cost preference the
+ * workspace sets in OpenRouter (Settings → Routing). Spaces decides neither,
+ * so this points there; pinning a model per size stays possible.
+ */
+function OpenRouterRouting({ routing, canEdit, busy, onSave }: {
+  routing: Routing
+  canEdit: boolean
+  busy: boolean
+  onSave: (patch: Partial<Routing['policy']>) => Promise<void>
+}) {
+  const overrides = routing.policy.overrides
+  const pinned = (['small', 'medium', 'large'] as Tier[]).filter((t) => overrides[t]?.trim())
+  const [manual, setManual] = useState(pinned.length > 0)
+  const [draft, setDraft] = useState<Record<Tier, string>>({
+    small: overrides.small ?? '',
+    medium: overrides.medium ?? '',
+    large: overrides.large ?? '',
+  })
+
+  const choose = async (next: boolean) => {
+    setManual(next)
+    if (!next && pinned.length > 0) {
+      setDraft({ small: '', medium: '', large: '' })
+      await onSave({ overrides: {} })
+    }
+  }
+
+  return (
+    <div className="routing-openrouter">
+      <div className="segmented" role="tablist">
+        <button type="button" role="tab" aria-selected={!manual} className={!manual ? 'active' : ''} disabled={busy || !canEdit} onClick={() => void choose(false)}>Automatic</button>
+        <button type="button" role="tab" aria-selected={manual} className={manual ? 'active' : ''} disabled={busy || !canEdit} onClick={() => void choose(true)}>Chosen by me</button>
+      </div>
+      {!manual ? (
+        <div className="openrouter-setup">
+          <p className="panel-subtitle" style={{ marginTop: 10 }}>
+            OpenRouter’s Auto Router picks the model and reasoning effort for every request. Choose which models it may use and your cost preference in OpenRouter, not here.
+          </p>
+          <ol className="openrouter-steps">
+            <li>Open <strong>OpenRouter → Settings → Routing</strong>, section <strong>Auto Router</strong>.</li>
+            <li>Under allowed models, include models that support tool calling (agents need it), for example <code>anthropic/*</code> or <code>openai/*</code>. Leave it empty to allow every model.</li>
+            <li>Set the cost preference. It applies to every Spaces run.</li>
+          </ol>
+          <a className="secondary-button" href={OPENROUTER_ROUTING_SETTINGS} target="_blank" rel="noreferrer noopener">Open OpenRouter routing settings ↗</a>
+        </div>
+      ) : (
+        <>
+          <p className="panel-subtitle" style={{ marginTop: 10 }}>Name the model for each size. Leave one empty to let OpenRouter pick it.</p>
+          <form
+            className="openrouter-pins"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const next: Partial<Record<Tier, string>> = {}
+              for (const tier of ['small', 'medium', 'large'] as Tier[]) {
+                const value = draft[tier].trim()
+                if (value) next[tier] = value
+              }
+              void onSave({ overrides: next })
+            }}
+          >
+            {(['small', 'medium', 'large'] as Tier[]).map((tier) => (
+              <label key={tier}>
+                <span className="stat-label">{tier}</span>
+                <input
+                  value={draft[tier]}
+                  disabled={busy || !canEdit}
+                  onChange={(e) => setDraft({ ...draft, [tier]: e.target.value })}
+                  placeholder="openrouter/anthropic/claude-sonnet-5"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <span className="text-subtle">{TIER_HINT[tier]}</span>
+              </label>
+            ))}
+            {canEdit && <button type="submit" className="primary-button" disabled={busy}>{busy ? 'Saving…' : 'Save models'}</button>}
+          </form>
+        </>
+      )}
+    </div>
+  )
+}
+
 export function ModelsSection({ canEdit }: { canEdit: boolean }) {
   const [routing, setRouting] = useState<Routing | null>(null)
   const [error, setError] = useState('')
@@ -142,6 +227,7 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
   if (!routing) return <section className="card panel team-section">{error ? <p className="panel-subtitle">{error}</p> : <LoadingBlock label="Loading model routing…" />}</section>
   const { policy } = routing
   const keysCard = <ProviderKeysCard canEdit={canEdit} onChanged={() => load(true)} />
+  const isOpenRouter = routing.provider === 'openrouter'
   const money = (n: number) => `$${n < 1 ? n.toFixed(2) : n.toFixed(n < 10 ? 1 : 0)}`
 
   return (
@@ -150,9 +236,7 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
       <section className="card panel team-section">
         <div className="team-section-head">
           <h3>Model routing</h3>
-          <span className="panel-subtitle">{routing.provider === 'openrouter'
-            ? 'No model is hard-coded. Through OpenRouter, Spaces scores one vendor’s models (the first direct provider in the order below) by price, generation and size, and fills three tiers.'
-            : 'No model is hard-coded. For the provider in use, Spaces scores the catalog by price, generation and size, and fills three tiers.'}</span>
+          <span className="panel-subtitle">{isOpenRouter ? 'OpenRouter decides the model and effort for every request, from your settings there. Spaces only sends the work.' : 'No model is hard-coded. For the provider in use, Spaces scores the catalog by price, generation and size, and fills three tiers.'}</span>
         </div>
         {error && <p className="error-text">{error}</p>}
         {notice && <p className="team-flash team-flash-ok">{notice}</p>}
@@ -164,6 +248,9 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
           <button type="button" className="ghost-button" style={{ marginLeft: 'auto' }} disabled={busy} onClick={() => void load(true)}>Recompute</button>
         </div>
 
+        {isOpenRouter ? (
+          <OpenRouterRouting routing={routing} canEdit={canEdit} busy={busy} onSave={save} />
+        ) : (
         <div className="tier-grid">
           {(['small', 'medium', 'large'] as Tier[]).map((tier) => (
             <div key={tier} className={`tier-card ${tier}`}>
@@ -171,25 +258,26 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
               <code className="tier-model">{routing.tiers[tier] || '—'}</code>
               <div className="tier-reason">{routing.reasons[tier]}</div>
               <div className="tier-hint">{TIER_HINT[tier]}</div>
-              {canEdit && (
+              {canEdit && !isOpenRouter && (
                 <select className="tier-pin" value={policy.overrides[tier] ?? ''} disabled={busy} onChange={(e) => void save({ overrides: { ...policy.overrides, [tier]: e.target.value || undefined } })} title="Pin a specific model for this tier, or leave automatic">
                   <option value="">automatic</option>
-                  {policy.overrides[tier] && !routing.candidates.some((c) => c.spec === policy.overrides[tier]) && <option value={policy.overrides[tier]}>{policy.overrides[tier]}</option>}
                   {routing.candidates.map((c) => <option key={c.spec} value={c.spec}>{c.name} · {money(c.inputCost)}/{money(c.outputCost)} per M</option>)}
                 </select>
               )}
             </div>
           ))}
         </div>
+        )}
       </section>
 
       {canEdit && (
         <section className="card panel team-section">
           <div className="team-section-head">
             <h3>Policy</h3>
-            <span className="panel-subtitle">Applies to every team and project. Templates and projects never need to name a model.</span>
+            <span className="panel-subtitle">{isOpenRouter ? 'Which provider routes. With OpenRouter, model choice, effort and cost preference live in your OpenRouter settings.' : 'Applies to every team and project. Templates and projects never need to name a model.'}</span>
           </div>
           <div className="policy-grid">
+            {!isOpenRouter && (
             <div className="policy-field">
               <span className="stat-label">Preference</span>
               <div className="segmented" role="tablist">
@@ -199,6 +287,7 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
               </div>
               <span className="text-subtle">cost: cheapest viable everywhere · balanced: cheap small, mid medium, best large · quality: pushes every tier up</span>
             </div>
+            )}
             <div className="policy-field">
               <span className="stat-label">Provider order</span>
               <ol className="provider-order">
@@ -212,8 +301,9 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
                   </li>
                 ))}
               </ol>
-              <span className="text-subtle">The first provider with a key routes. OpenRouter, when first, uses the models of the next provider in the order.</span>
+              <span className="text-subtle">The first provider with a key routes. OpenRouter, when first, routes every request itself from your OpenRouter settings.</span>
             </div>
+            {!isOpenRouter && (
             <div className="policy-field">
               <span className="stat-label">Premium models</span>
               <label className="policy-toggle">
@@ -221,11 +311,12 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
                 Let the large tier use premium models (“pro” variants: slower and several times the price)
               </label>
             </div>
+            )}
           </div>
         </section>
       )}
 
-      {routing.candidates.length > 0 && (
+      {!isOpenRouter && routing.candidates.length > 0 && (
         <section className="card panel team-section">
           <div className="team-section-head">
             <h3>Candidates</h3>

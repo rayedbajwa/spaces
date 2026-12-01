@@ -30,9 +30,12 @@ class and fills three tiers — **small** (review, chat, fast mode), **medium**
 The organization policy under **Organization → Models** tunes it: preference
 (cost / balanced / quality), provider order, whether premium ("pro") models
 may be used, and optional pins per tier. With OpenRouter first in the order
-the tiers are scored the same way over one vendor's models on OpenRouter (the
-next provider in the order, Anthropic by default), e.g.
-`openrouter/anthropic/claude-sonnet-5`; OpenRouter's auto-router is not used. Templates that still pin a model from a provider without a key fall
+every tier is `openrouter/openrouter/auto` and Spaces decides neither model nor
+reasoning effort: OpenRouter's Auto Router picks both, within the allowed
+models, exclusions and cost preference set in OpenRouter under **Settings →
+Routing → Auto Router**. Allow models that support tool calling (e.g.
+`anthropic/*`); if the settings leave none for a request, OpenRouter answers
+404 "No model left … widen allowed_models" and the run shows a link there. Templates that still pin a model from a provider without a key fall
 back to the same-size tier.
 
 | Variable | Default | Purpose |

@@ -4,6 +4,7 @@ import { humanizeProviderError } from './provider-error'
 import { initiativeIdFor, planRepoChanges, repoChangeInstructions, writeRepoChange, type RepoChangePlan } from './repo-change'
 import { RESEARCH_BRIEF_FILE, buildResearchPrompt } from './research-stage'
 import { PROVIDER_ENV_KEYS } from './default-model'
+import { letOpenRouterChooseEffort } from './openrouter-effort'
 import { mkdir, readFile } from 'node:fs/promises'
 import * as fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -1842,8 +1843,10 @@ export async function createConfiguredModelRuntime(orgId?: string): Promise<Mode
     const key = (stored as Record<string, string | undefined>)[provider]?.trim() || (orgId ? undefined : process.env[envKey]?.trim())
     if (key) await runtime.setRuntimeApiKey(provider, key)
   }
+  if (runtime.hasConfiguredAuth('openrouter')) letOpenRouterChooseEffort(runtime)
   return runtime
 }
+
 
 /** Organization for a runner: explicit, else the project's, else the default one. */
 async function resolveRunnerOrg(options: { orgId?: string; projectId?: string }): Promise<string> {

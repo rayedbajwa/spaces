@@ -8,11 +8,22 @@
  * shows one), so errors recorded before this still display well.
  */
 
-export type ProviderId = 'openrouter' | 'anthropic' | 'openai' | 'google'
-export type ProviderErrorKind = 'credits' | 'auth' | 'rate_limit' | 'overloaded' | 'other'
+/** Where an OpenRouter workspace sets the Auto Router's allowed and excluded models and cost preference. */
+export const OPENROUTER_ROUTING_SETTINGS = 'https://openrouter.ai/settings/routing'
 
-const PROVIDERS: Record<ProviderId, { name: string; billing: string; keys: string; usage?: string }> = {
-  openrouter: { name: 'OpenRouter', billing: 'https://openrouter.ai/settings/credits', keys: 'https://openrouter.ai/settings/keys' },
+/**
+ * OpenRouter's Auto Router found no model it may use: the workspace's allowed
+ * or excluded models (Settings → Routing), guardrails or cost tier, together
+ * with what the request needs (tools, reasoning), left nothing. The reply
+ * names the field to change ("widen allowed_models").
+ */
+const NO_MODEL_RE = /no model left|jev-router|widen allowed_models|remove excluded_models/i
+
+export type ProviderId = 'openrouter' | 'anthropic' | 'openai' | 'google'
+export type ProviderErrorKind = 'credits' | 'auth' | 'rate_limit' | 'overloaded' | 'no_model' | 'other'
+
+const PROVIDERS: Record<ProviderId, { name: string; billing: string; keys: string; usage?: string; routing?: string }> = {
+  openrouter: { name: 'OpenRouter', billing: 'https://openrouter.ai/settings/credits', keys: 'https://openrouter.ai/settings/keys', routing: OPENROUTER_ROUTING_SETTINGS },
   anthropic: { name: 'Anthropic', billing: 'https://console.anthropic.com/settings/billing', keys: 'https://console.anthropic.com/settings/keys', usage: 'https://console.anthropic.com/settings/limits' },
   openai: { name: 'OpenAI', billing: 'https://platform.openai.com/settings/organization/billing/overview', keys: 'https://platform.openai.com/api-keys', usage: 'https://platform.openai.com/settings/organization/limits' },
   google: { name: 'Google AI Studio', billing: 'https://aistudio.google.com/usage', keys: 'https://aistudio.google.com/app/apikey' },
@@ -31,7 +42,7 @@ export type ProviderErrorView = {
 }
 
 function detectProvider(text: string): ProviderId | undefined {
-  if (/openrouter/i.test(text)) return 'openrouter'
+  if (/openrouter/i.test(text) || NO_MODEL_RE.test(text)) return 'openrouter'
   if (/openai|insufficient_quota/i.test(text)) return 'openai'
   if (/anthropic|"request_id"\s*:\s*"req_|\b(overloaded|rate_limit|authentication|permission)_error\b/i.test(text)) return 'anthropic'
   if (/generativelanguage|gemini|google/i.test(text)) return 'google'
@@ -39,6 +50,7 @@ function detectProvider(text: string): ProviderId | undefined {
 }
 
 function detectKind(text: string, status?: number): ProviderErrorKind {
+  if (NO_MODEL_RE.test(text)) return 'no_model'
   // The status decides when there is one: a 429 that mentions credits is still a rate limit.
   if (status === 402) return 'credits'
   if (status === 401 || status === 403) return 'auth'
@@ -97,7 +109,7 @@ export function humanizeProviderError(raw: string): string {
 
 /** A provider error as the UI shows it, or undefined when the error is something else. */
 export function describeProviderError(error: string | undefined): ProviderErrorView | undefined {
-  if (!error || !/LLM provider error|^\s*(openrouter|anthropic|openai|google ai studio)\b/i.test(error)) return undefined
+  if (!error || !(/LLM provider error|^\s*(openrouter|anthropic|openai|google ai studio)\b/i.test(error) || NO_MODEL_RE.test(error))) return undefined
   const { status, message, retryAfterSeconds } = readRaw(error)
   const provider = detectProvider(error)
   const info = provider ? PROVIDERS[provider] : undefined
@@ -111,10 +123,13 @@ export function describeProviderError(error: string | undefined): ProviderErrorV
     auth: `${who} rejected the API key`,
     rate_limit: `${who} rate limit reached`,
     overloaded: `${who} is overloaded or unavailable`,
+    no_model: `${who} has no model it is allowed to use`,
     other: `${who} returned an error`,
   }[kind]
   const links: ProviderErrorView['links'] = []
-  if (info && kind === 'credits') {
+  if (kind === 'no_model') {
+    links.push({ label: 'Open OpenRouter routing settings', href: OPENROUTER_ROUTING_SETTINGS })
+  } else if (info && kind === 'credits') {
     links.push({ label: `Add credits on ${info.name}`, href: info.billing })
     links.push({ label: 'Check key limits', href: provider === 'openrouter' ? info.keys : info.usage ?? info.keys })
   } else if (info && kind === 'auth') {
@@ -122,5 +137,8 @@ export function describeProviderError(error: string | undefined): ProviderErrorV
   } else if (info && kind === 'rate_limit' && info.usage) {
     links.push({ label: `${info.name} rate limits`, href: info.usage })
   }
-  return { provider, providerName: info?.name, kind, status, title, message: text, retryAfterSeconds: retry, links }
+  const shown = kind === 'no_model'
+    ? 'Spaces lets OpenRouter pick the model (its Auto Router), and your OpenRouter settings leave it no model for this request, which needs tool calling. In OpenRouter → Settings → Routing → Auto Router, allow more models (for example anthropic/* or openai/*) or remove exclusions, then retry.'
+    : text
+  return { provider, providerName: info?.name, kind, status, title, message: shown, retryAfterSeconds: retry, links }
 }
