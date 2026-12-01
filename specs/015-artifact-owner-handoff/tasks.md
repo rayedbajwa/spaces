@@ -195,7 +195,7 @@ apply-twice exercised; no run-blocking path; key-requiring E2E may be skipped pe
 ---
 ## Spaces release, migration and UAT
 - [x] T058 Open the feature pull request from branch `015-artifact-owner-handoff` in the `rayedbajwa/spaces` repository
-- [ ] T059 Add the five `tests/artifact-handoff*.test.ts` suites to the `.github/workflows/ci.yml` test steps and get CI green on the pull request in `rayedbajwa/spaces` (`bun run typecheck`, `bun run build:web`, full `bun test`) (after T058)
+- [x] T059 Add the five `tests/artifact-handoff*.test.ts` suites to the `.github/workflows/ci.yml` test steps and get CI green on the pull request in `rayedbajwa/spaces` (`bun run typecheck`, `bun run build:web`, full `bun test`) (after T058)
 - [ ] T060 [OWNER] Obtain human review approval on the pull request in `rayedbajwa/spaces` (after T059)
 - [ ] T061 [OWNER] Merge the pull request in `rayedbajwa/spaces` after approval (after T060)
 - [ ] T062 [OWNER] Confirm the deployment pipeline in `rayedbajwa/spaces` ran and `bun run db:migrate` applied the five artifact tables idempotently in the deployed environment (after T061)
