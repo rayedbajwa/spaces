@@ -8,7 +8,7 @@ import {
   reassignArtifactOwner, recordStageHandoffs, reResolveHandoffsForOwner, reResolveHandoffsForProject,
 } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
-import { deactivateAssignmentsForMember } from '../src/lib/project-responsibilities'
+import { removeMember } from '../src/lib/auth'
 import { createHandoffFixture, type HandoffFixture } from './helpers/handoff-fixture'
 
 let fx: HandoffFixture
@@ -207,9 +207,8 @@ describe('reassignment and re-resolution', () => {
       newOwnerUserId: fx.users.leadEngineer, actorUserId: fx.users.owner,
     })
     expect(reassigned.ok).toBe(true)
-    await getDb()`DELETE FROM team_members WHERE team_id = ${fx.teamId} AND user_id = ${fx.users.leadEngineer}`
-    // The actual member-removal hook, not the store helper directly.
-    await deactivateAssignmentsForMember(fx.teamId, fx.users.leadEngineer, fx.users.owner)
+    // The actual member-removal path used by the API.
+    await removeMember(fx.teamId, fx.users.leadEngineer, fx.users.owner)
     const after = (await listArtifactOwnership(fx.projectId, fx.intentId))[0]!
     expect(after.ownerUserId).not.toBe(fx.users.leadEngineer)
     expect(after.ownerUserId).toBe(fx.users.productOwner)

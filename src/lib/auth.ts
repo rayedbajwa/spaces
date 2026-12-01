@@ -345,6 +345,12 @@ export async function removeMember(teamId: string, userId: string, actorUserId?:
   }
   await deactivateAssignmentsForMember(teamId, userId, actorUserId)
   await sql`DELETE FROM team_members WHERE team_id = ${teamId} AND user_id = ${userId}`
+  // Only after membership is gone can the removed member be seen as ineligible:
+  // re-resolve every hand-off they own in the team, including manual reassignments
+  // (FR-014), and notify the replacement owner (FR-005).
+  await import('./artifact-handoff-store')
+    .then((m) => m.reResolveHandoffsForMemberInTeam({ teamId, userId }))
+    .catch(() => undefined)
 }
 
 // ---------------------------------------------------------------------------

@@ -2,7 +2,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:tes
 import { getDb } from '../src/lib/db'
 import { upsertAppIntegration, disconnectAppIntegration } from '../src/lib/app-integrations'
 import { deliverArtifactHandoffs, notifyHandoffDecision, renotifyOwnership, type HandoffNotifyTarget } from '../src/lib/artifact-handoff-notify'
-import { getHandoff, listArtifactHandoffsForRun, listArtifactOwnership, recordStageHandoffs, reResolveHandoffsForOwner } from '../src/lib/artifact-handoff-store'
+import { getHandoff, listArtifactHandoffsForRun, listArtifactOwnership, recordStageHandoffs } from '../src/lib/artifact-handoff-store'
+import { removeMember } from '../src/lib/auth'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
 import { saveGuardPolicy } from '../src/lib/guardrails-policy'
 import { deliverApprovalRequestsForGate } from '../src/lib/approval-notify'
@@ -203,9 +204,9 @@ describe('re-resolution notification (FR-005/FR-014)', () => {
     await deliverArtifactHandoffs([specHandoff], target)
     const before = calls.length
 
-    await getDb()`DELETE FROM team_members WHERE team_id = ${fixture.teamId} AND user_id = ${fixture.users.productOwner}`
-    const changed = await reResolveHandoffsForOwner({ projectId: fixture.projectId, userId: fixture.users.productOwner })
-    expect(changed).toBeGreaterThanOrEqual(1)
+    // The actual member-removal path used by the API: it deactivates the
+    // assignments, deletes membership, then re-resolves the hand-offs.
+    await removeMember(fixture.teamId, fixture.users.productOwner, fixture.users.owner)
 
     const ownership = (await listArtifactOwnership(fixture.projectId, fixture.intentId)).find((o) => o.artifactPath === 'spec.md')!
     expect(ownership.ownerUserId).toBe(fixture.users.owner)

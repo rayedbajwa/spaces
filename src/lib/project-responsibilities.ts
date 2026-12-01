@@ -406,9 +406,4 @@ export async function deactivateAssignmentsForMember(teamId: string, userId: str
       await audit(tx, { projectId: item.projectId, responsibilityId: item.responsibilityId, actorUserId, action: 'deactivate-member', before: { userIds: item.userIds }, after: { userIds: item.userIds.filter((id) => id !== userId) } })
     }
   })
-  // Re-resolve every hand-off the removed member owns anywhere in the team,
-  // including artifacts manually reassigned to them (FR-014).
-  await import('./artifact-handoff-store')
-    .then((m) => m.reResolveHandoffsForMemberInTeam({ teamId, userId }))
-    .catch(() => undefined)
 }
