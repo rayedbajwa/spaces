@@ -3119,3 +3119,7 @@ blockquote.approval-summary { white-space: pre-wrap; }
 .skip-step-menu button:hover { background: var(--bg-hover); }
 .skip-step-menu button span { font-size: 12px; color: var(--text-muted); }
 .skip-step-note { font-size: 12px; color: var(--amber); margin: 8px 0 0; }
+.deployment-reconnect { display: grid; gap: 6px; margin: 8px 0 12px; padding: 10px 12px; border-radius: var(--r-sm); background: var(--red-soft); border: 1px solid rgba(239, 68, 68, 0.3); }
+.deployment-reconnect strong { color: var(--red); }
+.deployment-reconnect p { margin: 0; color: var(--text); line-height: 1.45; }
+.deployment-reconnect .button-row { gap: 8px; flex-wrap: wrap; }
