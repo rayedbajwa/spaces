@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { LoadingBlock, SkeletonRows } from './loading'
 import { json, type MeTeam } from './auth'
+import { describeIntegrationError } from '../lib/integration-error'
 
 /**
  * Organization knowledge base panel (inside the Organization dialog).
@@ -169,7 +170,7 @@ export function OrgKnowledgePanel({ canEdit, teams }: { canEdit: boolean; teams:
           {status.pendingEmbeddings > 0 && status.embeddings.available && <span>{status.pendingEmbeddings} awaiting embeddings</span>}
         </div>
       )}
-      {error && <p className="error-text">{error}</p>}
+      {error && <IntegrationErrorNotice error={error} canConnect={canEdit} onConnected={() => { setError(''); void reload() }} />}
       {notice && <p className="panel-subtitle">{notice}</p>}
 
       {canEdit && (
@@ -188,7 +189,7 @@ export function OrgKnowledgePanel({ canEdit, teams }: { canEdit: boolean; teams:
             </label>
           </div>
           {(tab === 'confluence' || tab === 'jira' || tab === 'linear' || tab === 'github') && (
-            <CatalogImport integration={tab} onImport={createSource} />
+            <CatalogImport integration={tab} onImport={createSource} canConnect={canEdit} />
           )}
           {tab === 'figma' && <FigmaImport onImport={createSource} />}
           {tab === 'url' && <UrlImport onImport={createSource} />}
@@ -231,7 +232,7 @@ export function OrgKnowledgePanel({ canEdit, teams }: { canEdit: boolean; teams:
                   {canEdit && <button type="button" className="ghost-button ks-button ks-danger" onClick={() => void act(s.sourceId, 'delete')}>Delete</button>}
                 </div>
               </div>
-              {s.lastSyncError && <div className="ks-error"><strong>Last import failed:</strong> {s.lastSyncError}</div>}
+              {s.lastSyncError && <IntegrationErrorNotice error={s.lastSyncError} kind={s.kind} lead="Last import failed" canConnect={canEdit} onConnected={() => void reload()} />}
               {open && (
                 <div className="ks-docs">
                   {openDocs!.docs.length === 0 && <span className="panel-subtitle">No documents yet.</span>}
@@ -280,8 +281,9 @@ function summarizeStats(stats: Record<string, number> | undefined): string {
 // Catalog-driven import (Confluence, Jira, Linear, GitHub)
 // ---------------------------------------------------------------------------
 
-function CatalogImport({ integration, onImport }: { integration: 'confluence' | 'jira' | 'linear' | 'github'; onImport: (body: { kind: Kind; label: string; config: Record<string, unknown> }) => Promise<void> }) {
+function CatalogImport({ integration, onImport, canConnect }: { integration: 'confluence' | 'jira' | 'linear' | 'github'; onImport: (body: { kind: Kind; label: string; config: Record<string, unknown> }) => Promise<void>; canConnect: boolean }) {
   const [entries, setEntries] = useState<CatalogEntry[] | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState('')
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -295,7 +297,7 @@ function CatalogImport({ integration, onImport }: { integration: 'confluence' | 
     json<{ entries: CatalogEntry[] }>(`/api/org/knowledge/catalog?integration=${integration}`)
       .then((r) => setEntries(r.entries))
       .catch((e) => { setEntries([]); setError(e instanceof Error ? e.message : String(e)) })
-  }, [integration])
+  }, [integration, attempt])
 
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase()
@@ -340,7 +342,7 @@ function CatalogImport({ integration, onImport }: { integration: 'confluence' | 
 
   return (
     <div className="knowledge-inline-form">
-      {error && <p className="error-text">{error}</p>}
+      {error && <IntegrationErrorNotice error={error} kind={integration} canConnect={canConnect} onConnected={() => setAttempt((n) => n + 1)} />}
       {entries === null && !error && <LoadingBlock compact label="Loading catalog…" />}
       {entries && entries.length > 0 && (
         <>
@@ -556,6 +558,56 @@ function KnowledgeSearch() {
           <pre>{h.content.length > 700 ? `${h.content.slice(0, 700)}…` : h.content}</pre>
         </div>
       ))}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Integration errors: readable, with a way to fix them
+// ---------------------------------------------------------------------------
+
+/**
+ * An integration error in plain words (lib/integration-error.ts) with a
+ * Connect / Reconnect button when connecting is the fix; the provider's raw
+ * reply stays under Details. Anything that is not an integration error shows
+ * as text.
+ */
+export function IntegrationErrorNotice({ error, kind, lead, canConnect, onConnected }: {
+  error: string
+  kind?: string
+  lead?: string
+  canConnect: boolean
+  onConnected: () => void
+}) {
+  const view = describeIntegrationError(error, kind)
+  const [waiting, setWaiting] = useState(false)
+  if (!view) return lead ? <div className="ks-error"><strong>{lead}:</strong> {error}</div> : <p className="error-text">{error}</p>
+
+  const connect = () => {
+    const w = window.open(`/api/oauth/${view.reconnect}/authorize`, `oauth-${view.reconnect}`, 'width=720,height=820')
+    if (!w) { window.location.href = '/organization?section=integrations'; return }
+    setWaiting(true)
+    const timer = window.setInterval(() => {
+      if (w.closed) { window.clearInterval(timer); setWaiting(false); onConnected() }
+    }, 800)
+  }
+
+  return (
+    <div className="ks-error integration-error" role="alert">
+      <div className="integration-error-title">{lead && <span className="integration-error-lead">{lead}: </span>}<strong>{view.title}</strong></div>
+      <p className="integration-error-message">{view.message}</p>
+      {view.reconnect && (
+        <div className="button-row integration-error-actions">
+          {canConnect
+            ? <button type="button" className="primary-button ks-button" disabled={waiting} onClick={connect}>{waiting ? 'Waiting for sign-in…' : view.reconnectLabel}</button>
+            : <span className="text-subtle">Ask an organization owner or admin to {view.reconnectLabel?.replace(/^\w/, (c) => c.toLowerCase())}.</span>}
+          {canConnect && <a className="ghost-button ks-button" href="/organization?section=integrations">Integrations</a>}
+        </div>
+      )}
+      <details className="integration-error-raw">
+        <summary>Details</summary>
+        <pre>{error}</pre>
+      </details>
     </div>
   )
 }
