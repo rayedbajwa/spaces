@@ -1477,3 +1477,97 @@ ALTER TABLE project_workers ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEF
 ALTER TABLE project_workers ADD COLUMN IF NOT EXISTS migration_state TEXT;
 ALTER TABLE project_workers ADD COLUMN IF NOT EXISTS migration_json JSONB;
 ALTER TABLE project_workers ADD COLUMN IF NOT EXISTS migration_at TIMESTAMPTZ;
+
+-- 015-artifact-owner-handoff: every artifact has a named owner and every
+-- transfer between personas is recorded. Purely additive; no existing table is
+-- altered. See specs/015-artifact-owner-handoff/data-model.md.
+
+CREATE TABLE IF NOT EXISTS artifact_ownership (
+  ownership_id        UUID PRIMARY KEY,
+  project_id          UUID NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
+  org_id              UUID NOT NULL REFERENCES organizations(org_id) ON DELETE CASCADE,
+  intent_id           UUID REFERENCES intents(intent_id) ON DELETE CASCADE,
+  artifact_kind       TEXT NOT NULL CHECK (artifact_kind IN ('document','change-set')),
+  artifact_path       TEXT NOT NULL,
+  artifact_version    TEXT NOT NULL,
+  artifact_label      TEXT,
+  owner_user_id       UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  responsibility_id   UUID REFERENCES project_responsibilities(responsibility_id) ON DELETE SET NULL,
+  responsibility_key  TEXT,
+  source              TEXT CHECK (source IN ('explicit','owner-fallback')),
+  state               TEXT NOT NULL CHECK (state IN ('owned','repair_needed')),
+  resolved_at         TIMESTAMPTZ,
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS artifact_ownership_current_idx
+  ON artifact_ownership (intent_id, artifact_kind, artifact_path) WHERE intent_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS artifact_ownership_project_state_idx ON artifact_ownership (project_id, state);
+CREATE INDEX IF NOT EXISTS artifact_ownership_owner_idx ON artifact_ownership (owner_user_id);
+
+CREATE TABLE IF NOT EXISTS artifact_handoffs (
+  handoff_id          UUID PRIMARY KEY,
+  ownership_id        UUID NOT NULL REFERENCES artifact_ownership(ownership_id) ON DELETE CASCADE,
+  project_id          UUID NOT NULL,
+  run_id              UUID REFERENCES pipeline_runs(run_id) ON DELETE CASCADE,
+  step_id             TEXT,
+  stage               TEXT NOT NULL,
+  artifact_kind       TEXT NOT NULL CHECK (artifact_kind IN ('document','change-set')),
+  artifact_path       TEXT NOT NULL,
+  artifact_version    TEXT NOT NULL,
+  artifact_label      TEXT,
+  producer_role       TEXT,
+  receiver_role       TEXT,
+  owner_user_id       UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  responsibility_key  TEXT,
+  fallback            BOOLEAN NOT NULL DEFAULT false,
+  gate_id             UUID REFERENCES pipeline_gates(gate_id) ON DELETE SET NULL,
+  summary             TEXT,
+  state               TEXT NOT NULL CHECK (state IN ('pending','decided','superseded','closed')),
+  created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at          TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS artifact_handoffs_version_idx ON artifact_handoffs (ownership_id, artifact_version);
+CREATE INDEX IF NOT EXISTS artifact_handoffs_run_idx ON artifact_handoffs (run_id);
+CREATE INDEX IF NOT EXISTS artifact_handoffs_gate_idx ON artifact_handoffs (gate_id) WHERE gate_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS artifact_handoffs_owner_idx ON artifact_handoffs (owner_user_id, state);
+CREATE INDEX IF NOT EXISTS artifact_handoffs_project_idx ON artifact_handoffs (project_id, state);
+
+CREATE TABLE IF NOT EXISTS artifact_handoff_decisions (
+  decision_id          UUID PRIMARY KEY,
+  handoff_id           UUID NOT NULL REFERENCES artifact_handoffs(handoff_id) ON DELETE CASCADE,
+  approval_decision_id UUID REFERENCES approval_decisions(decision_id) ON DELETE SET NULL,
+  outcome              TEXT NOT NULL CHECK (outcome IN ('approve','approve_with_notes','request_changes')),
+  feedback             TEXT,
+  summary_shown        TEXT,
+  artifact_version     TEXT NOT NULL,
+  decided_by           UUID NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+  decided_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
+  superseded_by        UUID REFERENCES artifact_handoffs(handoff_id) ON DELETE SET NULL,
+  UNIQUE (handoff_id)
+);
+
+CREATE TABLE IF NOT EXISTS artifact_handoff_deliveries (
+  delivery_id        UUID PRIMARY KEY,
+  handoff_id         UUID NOT NULL REFERENCES artifact_handoffs(handoff_id) ON DELETE CASCADE,
+  channel            TEXT NOT NULL CHECK (channel IN ('slack','email')),
+  outcome            TEXT NOT NULL CHECK (outcome IN ('delivered','failed','skipped')),
+  failure            TEXT,
+  recipient_user_id  UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  attempted_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS artifact_handoff_deliveries_idx ON artifact_handoff_deliveries (handoff_id, attempted_at DESC);
+
+CREATE TABLE IF NOT EXISTS artifact_handoff_events (
+  event_id        UUID PRIMARY KEY,
+  project_id      UUID NOT NULL,
+  ownership_id    UUID REFERENCES artifact_ownership(ownership_id) ON DELETE SET NULL,
+  handoff_id      UUID REFERENCES artifact_handoffs(handoff_id) ON DELETE SET NULL,
+  actor_user_id   UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  actor_label     TEXT,
+  action          TEXT NOT NULL,
+  before_json     JSONB NOT NULL DEFAULT '{}'::jsonb,
+  after_json      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS artifact_handoff_events_project_idx ON artifact_handoff_events (project_id, created_at DESC);

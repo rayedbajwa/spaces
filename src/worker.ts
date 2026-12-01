@@ -57,6 +57,9 @@ import { scoreStageHandoff, type CriteriaMet } from './lib/phoenix-quality'
 import { notifyProject } from './lib/slack'
 import { stageSummary, summaryForGate } from './lib/approval-store'
 import { deliverApprovalRequestsForGate } from './lib/approval-notify'
+import { attachGateToStageHandoffs, listPendingStageHandoffs, recordStageHandoffs } from './lib/artifact-handoff-store'
+import { deliverArtifactHandoffs } from './lib/artifact-handoff-notify'
+import { listRepos } from './lib/project-registry'
 import { drainBudget } from './lib/drain'
 import { flushTracing } from './lib/tracing'
 import { emitGateOutbound, emitRunOutbound } from './lib/outbound-emit'
@@ -421,6 +424,30 @@ async function handleRunJob(runId: string, fromStage?: StageName, answer?: GateA
           flushRunLog()
           // The stage's documents are the intent's record: sync them in before the next stage starts.
           await syncProjectIntentsQuietly(run.projectId, run.projectPath, 'agent')
+          // Every artifact the stage produced gets exactly one owner and one
+          // hand-off; an ungated stage is notified now, a gated one by its
+          // approval delivery (so it is never asked twice).
+          if (run.projectId) {
+            const repoTargets = await listRepos(run.projectId)
+              .then((repos) => repos.map((r) => ({ label: r.label, localPath: r.localPath ?? null, githubRepo: r.githubRepo ?? null })))
+              .catch(() => [])
+            await recordStageHandoffs({
+              runId, projectId: run.projectId, stage: h.stage, stepId: h.stepId,
+              template: run.templateJson, summary: stageSummary(h.summary, h.tail), feature: run.feature ?? null, repoTargets,
+            })
+            const step = run.templateJson?.steps?.[h.stepIndex] ?? run.templateJson?.steps?.find((s) => s.stage === h.stage)
+            const gateOpens = Boolean(h.willPauseForQuestion) || (!run.optionsJson?.autonomousMode && Boolean(step?.humanGate))
+            if (!gateOpens) {
+              const pending = await listPendingStageHandoffs(runId, h.stage)
+              const [project] = await getDb()<Array<{ name: string; code: string | null; slug: string }>>`
+                SELECT name, code, slug FROM projects WHERE project_id = ${run.projectId}`.catch(() => [])
+              if (pending.length && project) {
+                await deliverArtifactHandoffs(pending, {
+                  project: { projectId: run.projectId, ...project }, summary: stageSummary(h.summary, h.tail), origin: process.env.PUBLIC_URL,
+                })
+              }
+            }
+          }
           // A stage finished: keep the database copy of the conversation current.
           void saveSessionCopy(runId, engines.get(runId)?.getSessionFile())
           const sql = getDb()
@@ -521,7 +548,7 @@ async function finishCancelledRun(runId: string): Promise<void> {
  * question carries the agent's last words, which is where it asked. The same
  * gate also gets direct owner approval requests, best effort and never blocking.
  */
-async function notifyGate(runId: string, progress: FlowProgress): Promise<void> {
+async function notifyGate(runId: string, progress: FlowProgress, gateId?: string): Promise<void> {
   const run = await getRun(runId).catch(() => undefined)
   if (!run?.projectId || !progress.stage) return
   const stage = progress.stage
@@ -529,6 +556,9 @@ async function notifyGate(runId: string, progress: FlowProgress): Promise<void> 
   const summary = kind === 'review'
     ? await summaryForGate(runId, stage, progress.log?.slice(-4000))
     : stageSummary(undefined, progress.log?.slice(-1500))
+  // The gate decision is the hand-off decision: bind the stage's hand-offs to
+  // the open gate before the approval body (which lists the artifacts) is built.
+  if (gateId) await attachGateToStageHandoffs(runId, stage, gateId)
   await notifyProject(run.projectId, kind === 'review'
     ? { kind: 'approval_needed', stage, summary }
     : { kind: 'question', stage, question: summary })
@@ -589,7 +619,7 @@ async function applyProgress(runId: string, progress: FlowProgress): Promise<voi
     emitGateOutbound(runId, gateId, progress.stage, progress.pauseKind ?? 'clarification')
     await queueEvent(runId, 'paused', { stage: progress.stage, pauseKind: progress.pauseKind })
     void exportRunProjectState(runId, `stage ${progress.stage ?? '?'} paused`)
-    void notifyGate(runId, progress)
+    void notifyGate(runId, progress, gateId)
     // Nothing is held while a person decides: the session file is saved on the
     // run, and the answer comes back as a job any worker can take, which reopens
     // the conversation at this gate. The worker is free to go idle meanwhile.

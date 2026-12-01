@@ -211,6 +211,8 @@ async function reconcileIneligibleAssignmentsInTransaction(tx: any, projectId: s
 export async function reconcileProjectAssignments(projectId: string, actorUserId?: string): Promise<void> {
   const sql = getDb()
   await sql.begin((tx) => reconcileIneligibleAssignmentsInTransaction(tx, projectId, actorUserId))
+  // Owners who just lost eligibility must not keep actionable hand-offs (FR-014).
+  await import('./artifact-handoff-store').then((m) => m.reResolveHandoffsForProject(projectId)).catch(() => undefined)
 }
 
 export async function migrateProjectResponsibilities(projectId: string, actorUserId?: string): Promise<{ repairNeeded: boolean; responsibilities: ResponsibilityView[] }> {
@@ -366,6 +368,7 @@ export async function replaceAssignments(projectId: string, responsibilityId: st
 
 export async function deactivateAssignmentsForMember(teamId: string, userId: string, actorUserId?: string): Promise<void> {
   const sql = getDb()
+  const touchedProjects = new Set<string>()
   await sql.begin(async (tx) => {
     const owners = await tx<Array<{ projectId: string; responsibilityId: string }>>`
       SELECT r.project_id AS "projectId", r.responsibility_id AS "responsibilityId"
@@ -401,7 +404,12 @@ export async function deactivateAssignmentsForMember(teamId: string, userId: str
        WHERE a.responsibility_id = r.responsibility_id AND p.team_id = ${teamId} AND a.user_id = ${userId} AND a.is_active
     `
     for (const item of affected) {
+      touchedProjects.add(item.projectId)
       await audit(tx, { projectId: item.projectId, responsibilityId: item.responsibilityId, actorUserId, action: 'deactivate-member', before: { userIds: item.userIds }, after: { userIds: item.userIds.filter((id) => id !== userId) } })
     }
   })
+  // Re-resolve outstanding hand-offs the removed member owned (FR-014).
+  for (const projectId of touchedProjects) {
+    await import('./artifact-handoff-store').then((m) => m.reResolveHandoffsForOwner({ projectId, userId })).catch(() => undefined)
+  }
 }

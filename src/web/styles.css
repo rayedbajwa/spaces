@@ -3109,3 +3109,42 @@ blockquote.approval-summary { white-space: pre-wrap; }
 .skip-step-menu button:hover { background: var(--bg-hover); }
 .skip-step-menu button span { font-size: 12px; color: var(--text-muted); }
 .skip-step-note { font-size: 12px; color: var(--amber); margin: 8px 0 0; }
+
+/* 015-artifact-owner-handoff: ownership badges, hand-off cards and decisions. */
+.owner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  line-height: 1.4;
+  background: color-mix(in srgb, var(--accent, #7c8cff) 18%, transparent);
+  color: var(--text, #e5e7eb);
+  border: 1px solid color-mix(in srgb, var(--accent, #7c8cff) 35%, transparent);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.owner-badge.fallback { border-style: dashed; opacity: 0.85; }
+.owner-badge.repair { background: color-mix(in srgb, #f59e0b 20%, transparent); border-color: color-mix(in srgb, #f59e0b 45%, transparent); }
+
+.handoff-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.5rem 0 0.75rem; }
+.handoff-card {
+  border: 1px solid color-mix(in srgb, var(--border, #2a2f3a) 80%, transparent);
+  border-radius: 0.6rem;
+  padding: 0.6rem 0.75rem;
+  background: color-mix(in srgb, var(--surface, #12151c) 92%, transparent);
+}
+.handoff-card.state-superseded, .handoff-card.state-closed { opacity: 0.6; }
+.handoff-card-head { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.handoff-decision { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 0.35rem; }
+.handoff-feedback-text { margin: 0.3rem 0 0; padding-left: 0.6rem; border-left: 2px solid color-mix(in srgb, var(--accent, #7c8cff) 50%, transparent); white-space: pre-wrap; }
+.handoff-decide { display: flex; flex-direction: column; gap: 0.4rem; margin-top: 0.5rem; }
+.handoff-decide-options { display: flex; gap: 0.6rem; flex-wrap: wrap; }
+.handoff-option { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.8rem; }
+.handoff-option.selected { font-weight: 600; }
+.handoff-feedback { width: 100%; min-height: 3.2rem; resize: vertical; }
+.handoff-error { color: #f87171; font-size: 0.8rem; }
+.handoff-change-owner { margin-left: auto; }
