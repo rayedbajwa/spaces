@@ -46,6 +46,26 @@ describe('hand-off ↔ gate projection', () => {
     }
   })
 
+  test('TC-HOF-004/FR-016: a gate decision does not revive a superseded hand-off', async () => {
+    await fx.assign('product-owner', [fx.users.productOwner])
+    const gateId = await fx.openReviewGate()
+    const [v1] = await record([spec('v1')], 'specify', gateId)
+    await record([spec('v2')], 'specify', gateId)
+    expect((await listIntentHandoffs(fx.projectId, fx.intentId)).find((h) => h.handoffId === v1!.handoffId)!.state).toBe('superseded')
+
+    const approvalDecisionId = randomUUID()
+    await getDb()`
+      INSERT INTO approval_decisions (decision_id, request_id, gate_id, run_id, link_id, outcome, feedback, summary_shown, decided_by)
+      VALUES (${approvalDecisionId}, NULL, ${gateId}, ${fx.runId}, NULL, 'approve', NULL, NULL, ${fx.users.productOwner})`
+    await getDb().begin((tx) => applyGateDecisionToHandoffs(tx, gateId, {
+      approvalDecisionId, outcome: 'approve', feedback: null, summaryShown: null, decidedBy: fx.users.productOwner,
+    }))
+
+    const old = (await listIntentHandoffs(fx.projectId, fx.intentId)).find((h) => h.handoffId === v1!.handoffId)!
+    expect(old.state).toBe('superseded')
+    expect(await getCurrentDecision(v1!.handoffId)).toBeUndefined()
+  })
+
   test('TC-GAT-002: the hand-off route refuses a gated hand-off (use_gate)', async () => {
     await fx.assign('product-owner', [fx.users.productOwner])
     const [created] = await record([spec('v1')])

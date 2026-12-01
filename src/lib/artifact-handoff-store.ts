@@ -466,7 +466,7 @@ export async function applyGateDecisionToHandoffs(tx: any, gateId: string, decis
   const handoffs = await tx<Array<{ handoffId: string; projectId: string; ownershipId: string; artifactVersion: string }>>`
     SELECT handoff_id AS "handoffId", project_id AS "projectId", ownership_id AS "ownershipId",
            artifact_version AS "artifactVersion"
-      FROM artifact_handoffs WHERE gate_id = ${gateId}`
+      FROM artifact_handoffs WHERE gate_id = ${gateId} AND state = 'pending'`
   for (const handoff of handoffs) {
     const [inserted] = await tx<Array<{ decisionId: string }>>`
       INSERT INTO artifact_handoff_decisions
@@ -577,8 +577,26 @@ async function reResolveIneligible(projectId: string, userId: string | null): Pr
         after: { ownerUserId: owner.ownerUserId, source: owner.source },
       })
     })
+    // Changing the owner is a notification event (FR-005): the replacement owner
+    // must hear about the hand-off they now hold. Best effort, never blocking.
+    if (!owner.repairNeeded && owner.ownerUserId) {
+      await import('./artifact-handoff-notify')
+        .then((m) => m.renotifyOwnership(projectId, row.ownershipId))
+        .catch(() => undefined)
+    }
     changed += 1
   }
+  return changed
+}
+
+/** Re-resolve hand-offs owned by a member of a team, including manual reassignments. */
+export async function reResolveHandoffsForMemberInTeam(input: { teamId: string; userId: string }): Promise<number> {
+  const rows = await getDb()<Array<{ projectId: string }>>`
+    SELECT DISTINCT o.project_id AS "projectId"
+      FROM artifact_ownership o JOIN projects p ON p.project_id = o.project_id
+     WHERE p.team_id = ${input.teamId} AND o.owner_user_id = ${input.userId}`
+  let changed = 0
+  for (const row of rows) changed += await reResolveIneligible(row.projectId, input.userId)
   return changed
 }
 

@@ -8,6 +8,7 @@ import {
   reassignArtifactOwner, recordStageHandoffs, reResolveHandoffsForOwner, reResolveHandoffsForProject,
 } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
+import { deactivateAssignmentsForMember } from '../src/lib/project-responsibilities'
 import { createHandoffFixture, type HandoffFixture } from './helpers/handoff-fixture'
 
 let fx: HandoffFixture
@@ -195,6 +196,23 @@ describe('reassignment and re-resolution', () => {
     const ownership = (await listArtifactOwnership(fx.projectId, fx.intentId))[0]!
     expect(ownership.ownerUserId).not.toBe(fx.users.productOwner)
     expect(ownership.ownerUserId).toBe(fx.users.owner)
+  })
+
+  test('TC-SEC-001: removing a manually reassigned owner re-resolves their hand-off', async () => {
+    await fx.assign('product-owner', [fx.users.productOwner])
+    await record([spec('v1')])
+    const [ownership] = await listArtifactOwnership(fx.projectId, fx.intentId)
+    const reassigned = await reassignArtifactOwner({
+      projectId: fx.projectId, ownershipId: ownership!.ownershipId,
+      newOwnerUserId: fx.users.leadEngineer, actorUserId: fx.users.owner,
+    })
+    expect(reassigned.ok).toBe(true)
+    await getDb()`DELETE FROM team_members WHERE team_id = ${fx.teamId} AND user_id = ${fx.users.leadEngineer}`
+    // The actual member-removal hook, not the store helper directly.
+    await deactivateAssignmentsForMember(fx.teamId, fx.users.leadEngineer, fx.users.owner)
+    const after = (await listArtifactOwnership(fx.projectId, fx.intentId))[0]!
+    expect(after.ownerUserId).not.toBe(fx.users.leadEngineer)
+    expect(after.ownerUserId).toBe(fx.users.productOwner)
   })
 })
 

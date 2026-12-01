@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:tes
 import { getDb } from '../src/lib/db'
 import { upsertAppIntegration, disconnectAppIntegration } from '../src/lib/app-integrations'
 import { deliverArtifactHandoffs, notifyHandoffDecision, renotifyOwnership, type HandoffNotifyTarget } from '../src/lib/artifact-handoff-notify'
-import { getHandoff, listArtifactHandoffsForRun, listArtifactOwnership, recordStageHandoffs } from '../src/lib/artifact-handoff-store'
+import { getHandoff, listArtifactHandoffsForRun, listArtifactOwnership, recordStageHandoffs, reResolveHandoffsForOwner } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
 import { saveGuardPolicy } from '../src/lib/guardrails-policy'
 import { deliverApprovalRequestsForGate } from '../src/lib/approval-notify'
@@ -189,5 +189,30 @@ describe('gated notification (FR-017)', () => {
     const posted = calls.filter((c) => c.url.endsWith('chat.postMessage')).map((c) => c.body).join('\n')
     expect(posted).toContain('Code review')
     expect(posted).toContain('/approvals/')
+  })
+})
+
+describe('re-resolution notification (FR-005/FR-014)', () => {
+  test('the replacement owner is notified after an ineligible owner is re-resolved', async () => {
+    await upsertAppIntegration({ orgId: fixture.orgId, kind: 'slack', status: 'connected', displayName: 'Slack', credentials: { access_token: 'xoxb-test' } })
+    // Earlier tests intentionally move this artifact to another owner; put it
+    // back so this test starts from the product owner.
+    await getDb()`UPDATE artifact_ownership SET owner_user_id = ${fixture.users.productOwner} WHERE project_id = ${fixture.projectId} AND artifact_path = 'spec.md'`
+    await getDb()`UPDATE artifact_handoffs SET owner_user_id = ${fixture.users.productOwner} WHERE handoff_id = ${records[0]!.handoffId}`
+    const specHandoff = (await getHandoff(records[0]!.handoffId))!
+    await deliverArtifactHandoffs([specHandoff], target)
+    const before = calls.length
+
+    await getDb()`DELETE FROM team_members WHERE team_id = ${fixture.teamId} AND user_id = ${fixture.users.productOwner}`
+    const changed = await reResolveHandoffsForOwner({ projectId: fixture.projectId, userId: fixture.users.productOwner })
+    expect(changed).toBeGreaterThanOrEqual(1)
+
+    const ownership = (await listArtifactOwnership(fixture.projectId, fixture.intentId)).find((o) => o.artifactPath === 'spec.md')!
+    expect(ownership.ownerUserId).toBe(fixture.users.owner)
+    expect(calls.length).toBeGreaterThan(before)
+    const recipients = await getDb()<Array<{ recipientUserId: string | null }>>`
+      SELECT recipient_user_id AS "recipientUserId" FROM artifact_handoff_deliveries
+       WHERE handoff_id = ${records[0]!.handoffId} AND outcome = 'delivered'`
+    expect(recipients.map((r) => r.recipientUserId)).toContain(fixture.users.owner)
   })
 })

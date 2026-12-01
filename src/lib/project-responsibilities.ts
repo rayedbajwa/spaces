@@ -368,7 +368,6 @@ export async function replaceAssignments(projectId: string, responsibilityId: st
 
 export async function deactivateAssignmentsForMember(teamId: string, userId: string, actorUserId?: string): Promise<void> {
   const sql = getDb()
-  const touchedProjects = new Set<string>()
   await sql.begin(async (tx) => {
     const owners = await tx<Array<{ projectId: string; responsibilityId: string }>>`
       SELECT r.project_id AS "projectId", r.responsibility_id AS "responsibilityId"
@@ -404,12 +403,12 @@ export async function deactivateAssignmentsForMember(teamId: string, userId: str
        WHERE a.responsibility_id = r.responsibility_id AND p.team_id = ${teamId} AND a.user_id = ${userId} AND a.is_active
     `
     for (const item of affected) {
-      touchedProjects.add(item.projectId)
       await audit(tx, { projectId: item.projectId, responsibilityId: item.responsibilityId, actorUserId, action: 'deactivate-member', before: { userIds: item.userIds }, after: { userIds: item.userIds.filter((id) => id !== userId) } })
     }
   })
-  // Re-resolve outstanding hand-offs the removed member owned (FR-014).
-  for (const projectId of touchedProjects) {
-    await import('./artifact-handoff-store').then((m) => m.reResolveHandoffsForOwner({ projectId, userId })).catch(() => undefined)
-  }
+  // Re-resolve every hand-off the removed member owns anywhere in the team,
+  // including artifacts manually reassigned to them (FR-014).
+  await import('./artifact-handoff-store')
+    .then((m) => m.reResolveHandoffsForMemberInTeam({ teamId, userId }))
+    .catch(() => undefined)
 }
