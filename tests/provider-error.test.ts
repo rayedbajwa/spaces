@@ -49,3 +49,20 @@ describe('describeProviderError', () => {
     expect(describeProviderError('git push failed: permission denied')).toBeUndefined()
   })
 })
+
+describe('OpenRouter Auto Router with no admissible model', () => {
+  const raw = 'LLM provider error: 404: {"error":{"message":"No model left by the jev-router model lists is admitted for this request (task exclusions, or tier or effort limits); widen allowed_models","code":404}}'
+
+  test('names the cause and links to the OpenRouter routing settings', () => {
+    const view = describeProviderError(raw)!
+    expect(view.provider).toBe('openrouter')
+    expect(view.kind).toBe('no_model')
+    expect(view.title).toBe('OpenRouter has no model it is allowed to use')
+    expect(view.message).toContain('Settings → Routing → Auto Router')
+    expect(view.links[0]).toEqual({ label: 'Open OpenRouter routing settings', href: 'https://openrouter.ai/settings/routing' })
+  })
+
+  test('is recognised even when the recorded text does not say OpenRouter', () => {
+    expect(describeProviderError('404: No model left by the jev-router model lists is admitted for this request; widen allowed_models')?.kind).toBe('no_model')
+  })
+})

@@ -92,13 +92,16 @@ const OPENAI_CHAT_API = 'https://api.openai.com/v1/chat/completions'
 const OPENROUTER_CHAT_API = 'https://openrouter.ai/api/v1/chat/completions'
 /** Cheap models used for the summary on each provider. */
 const OPENAI_COMPACT_MODEL = process.env.COMPACT_MODEL_OPENAI || 'gpt-5-mini'
-/** A named model, not openrouter/auto: the auto-router can reject a request when no model it may use is left. */
-const OPENROUTER_COMPACT_MODEL = process.env.COMPACT_MODEL_OPENROUTER || 'anthropic/claude-haiku-4.5'
-/** Tried when the first model fails or answers empty: a small model from another vendor that does not reason. */
+const OPENROUTER_COMPACT_MODEL = process.env.COMPACT_MODEL_OPENROUTER || 'openrouter/auto'
+/**
+ * Tried when the first model fails or answers empty: openrouter/auto sometimes
+ * picks a reasoning model that spends the budget before writing anything.
+ * A small model that does not reason.
+ */
 const OPENROUTER_FALLBACK_MODEL = process.env.COMPACT_MODEL_OPENROUTER_FALLBACK || 'openai/gpt-4o-mini'
 /**
  * Completion budget for the OpenAI-compatible endpoints. Reasoning models
- * (gpt-5-mini, for one) spend this budget on
+ * (gpt-5-mini, or whatever openrouter/auto picks) spend this budget on
  * reasoning before any text, so 800 often ended with empty content.
  */
 const COMPACT_COMPLETION_TOKENS = 4000
@@ -133,8 +136,9 @@ async function summarizeOnce(rawPrompt: string, orgId?: string): Promise<string>
   }
 
   const openAiCompatible = keys.openrouter
-    // OpenRouter ignores `reasoning` for models without it; OpenAI's endpoint rejects it, so it is OpenRouter-only.
-    ? { url: OPENROUTER_CHAT_API, key: keys.openrouter, model: OPENROUTER_COMPACT_MODEL, label: 'OpenRouter', extra: { reasoning: { effort: 'low' } } }
+    // The Auto Router picks the effort from the workspace's OpenRouter settings, so none is sent to it;
+    // a named model gets a low effort so it writes instead of spending the budget thinking.
+    ? { url: OPENROUTER_CHAT_API, key: keys.openrouter, model: OPENROUTER_COMPACT_MODEL, label: 'OpenRouter', extra: OPENROUTER_COMPACT_MODEL === 'openrouter/auto' ? {} : { reasoning: { effort: 'low' } } }
     : keys.openai
       ? { url: OPENAI_CHAT_API, key: keys.openai, model: OPENAI_COMPACT_MODEL, label: 'OpenAI', extra: {} }
       : undefined

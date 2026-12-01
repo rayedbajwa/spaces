@@ -2697,6 +2697,22 @@ textarea {
 .archived-item-sub { font-size: 11px; color: var(--text-subtle); font-family: var(--font-mono); }
 
 /* Organization → Models, OpenRouter: automatic routing or models named by hand. */
+.routing-openrouter { display: grid; gap: 4px; justify-items: start; }
+.openrouter-pins { display: grid; gap: 10px; width: 100%; margin-top: 6px; }
+.openrouter-pins label { display: grid; gap: 4px; }
+.openrouter-pins input {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated-2);
+  color: var(--text-strong);
+}
+.openrouter-pins button { justify-self: start; }
+.openrouter-setup { display: grid; gap: 8px; justify-items: start; }
+.openrouter-steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; color: var(--text); font-size: 13px; }
+.openrouter-steps code { font-family: var(--font-mono); font-size: 12px; }
 
 /* Agent dock: how far the implement stage has got through tasks.md. */
 .dock-tasks { display: grid; gap: 4px; margin-top: 8px; }
