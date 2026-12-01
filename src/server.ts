@@ -26,7 +26,7 @@ import { configuredProvidersFor, deleteProviderKey, importProviderKeysFromEnv, i
 import { createOrganization, getDefaultOrgId, getOrganization, listOrganizations, orgIdForProject, orgIdForProjectSlug } from './lib/orgs'
 import { disconnectAppIntegration, forgetAppIntegrationConfig, getAppIntegration, getAppIntegrationCredentials, listAppIntegrations, upsertAppIntegration, type AppIntegrationKind } from './lib/app-integrations'
 import { verifyRailwayCredential, type RailwayTokenType } from './lib/railway'
-import { DeploymentTargetError, getDeploymentSuggestion, getDeploymentTarget, getProjectDeployment, getProjectDeployments, linkDeploymentTarget, listAccessibleTargets, refreshDeploymentStatus, releaseAuthorityFor, setMergeOnlyDelivery, unlinkDeploymentTarget, type ProjectDeploymentView } from './lib/deployment'
+import { DeploymentTargetError, clearCredentialLinkErrors, getDeploymentSuggestion, getDeploymentTarget, getProjectDeployment, getProjectDeployments, linkDeploymentTarget, listAccessibleTargets, refreshDeploymentStatus, releaseAuthorityFor, setMergeOnlyDelivery, unlinkDeploymentTarget, type ProjectDeploymentView } from './lib/deployment'
 import { releaseAtDeliverGate } from './lib/release-gate'
 import { listLiveWorkers } from './lib/worker-registry'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
@@ -2448,6 +2448,7 @@ async function route(req: Request): Promise<Response> {
       },
       credentials: { access_token: token, isPat: true, tokenType },
     })
+    await clearCredentialLinkErrors(orgId).catch(() => 0)
     return sendJson(200, {
       ok: true,
       integration: { kind: 'railway', status: 'connected', displayName: row.displayName, credentialsOk: true, lastSyncedAt: new Date().toISOString() },
@@ -2846,6 +2847,7 @@ async function route(req: Request): Promise<Response> {
           }
         }
         await upsertAppIntegration({ orgId: callbackOrg, kind, status: kind === 'railway' ? railwayOauthStatus : 'connected', displayName, config, credentials })
+        if (kind === 'railway' && railwayOauthStatus === 'connected') await clearCredentialLinkErrors(callbackOrg).catch(() => 0)
         // A reconnect may pick another Atlassian site: look the site up again on next use.
         if (kind === 'jira' || kind === 'confluence') await forgetAppIntegrationConfig(callbackOrg, kind, ['cloudId', 'siteUrl'])
       }
