@@ -296,6 +296,13 @@ export class AIDLCFlow {
   private guard?: AgentGuard
   private vaultWriter?: ReturnType<typeof createVaultWriter>
   private currentModelSpec?: string
+  /**
+   * The spec the session was asked for. It can differ from currentModelSpec,
+   * which is spelled from the resolved model: "openrouter/openrouter/auto"
+   * resolves to provider "openrouter", id "auto". Stage swaps compare both, so
+   * the same model is not reopened (losing the session) at every stage.
+   */
+  private currentRequestedModel?: string
   /** The shared context the open session's system prompt carries (see sessionContext()). */
   private sessionContextText?: string
   private stageIndex = 0
@@ -622,6 +629,7 @@ export class AIDLCFlow {
     installCommandTimeLimit(session)
     this.session = session
     this.currentModelSpec = modelSelection.model?.id ? `${modelSelection.model.provider}/${modelSelection.model.id}` : (overrideModel ?? this.options.model)
+    this.currentRequestedModel = overrideModel ?? this.options.model
   }
 
   private async maybeSwapSessionForStage(stage: StageName): Promise<void> {
@@ -630,7 +638,7 @@ export class AIDLCFlow {
       await this.ensureSession()
       return
     }
-    if (this.session && this.currentModelSpec === desired.model) {
+    if (this.session && (this.currentModelSpec === desired.model || this.currentRequestedModel === desired.model)) {
       return // already on the right model
     }
     if (this.session) {
