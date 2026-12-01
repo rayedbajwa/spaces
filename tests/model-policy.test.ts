@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { describeCatalogModel, generationOf, sizeHintOf, type CatalogModel } from '../src/lib/model-catalog'
-import { DEFAULT_POLICY, OPENROUTER_AUTO, computeTierRouting, normalizePolicy } from '../src/lib/model-policy'
+import { DEFAULT_POLICY, computeTierRouting, normalizePolicy } from '../src/lib/model-policy'
 
 // A fake OpenAI-like catalog: two generations, small/mid/large variants and a premium "pro".
 function fake(provider: string, id: string, input: number, output: number, extra: Partial<Parameters<typeof describeCatalogModel>[0]> = {}): CatalogModel {
@@ -19,6 +19,18 @@ const catalog: CatalogModel[] = [
   fake('anthropic', 'claude-haiku-4-5', 1, 5),
   fake('anthropic', 'claude-sonnet-4-5', 3, 15),
   fake('anthropic', 'claude-opus-4-7', 5, 25),
+]
+
+const openRouterCatalog: CatalogModel[] = [
+  fake('openrouter', 'anthropic/claude-haiku-4.5', 1, 5),
+  fake('openrouter', 'anthropic/claude-haiku-4.5:batch', 0.5, 2.5),
+  fake('openrouter', 'anthropic/claude-sonnet-4.6', 3, 15),
+  fake('openrouter', 'anthropic/claude-sonnet-5', 2, 10),
+  fake('openrouter', 'anthropic/claude-opus-5', 5, 25),
+  fake('openrouter', 'openai/gpt-5.5-mini', 0.4, 1.6),
+  fake('openrouter', 'openai/gpt-5.5', 3, 18),
+  fake('openrouter', 'qwen/qwen3-coder', 0.2, 0.8),
+  fake('openrouter', 'openrouter/auto', 1, 1),
 ]
 
 describe('catalog hints', () => {
@@ -74,10 +86,21 @@ describe('computeTierRouting', () => {
     expect(r.tiers).toEqual({ small: 'anthropic/claude-haiku-4-5', medium: 'anthropic/claude-sonnet-4-5', large: 'anthropic/claude-opus-4-7' })
   })
 
-  test('OpenRouter hands every tier to its own router', () => {
-    const r = computeTierRouting(catalog, { ...DEFAULT_POLICY, providerOrder: ['openrouter', 'anthropic', 'openai'] }, ['openrouter', 'openai'])
-    expect(r.tiers).toEqual({ small: OPENROUTER_AUTO, medium: OPENROUTER_AUTO, large: OPENROUTER_AUTO })
-    expect(r.candidates).toEqual([])
+  test('OpenRouter tiers are concrete models from one vendor, never its auto-router', () => {
+    const r = computeTierRouting(openRouterCatalog, { ...DEFAULT_POLICY, providerOrder: ['openrouter', 'anthropic', 'openai'] }, ['openrouter', 'openai'])
+    expect(r.provider).toBe('openrouter')
+    expect(r.tiers).toEqual({ small: 'openrouter/anthropic/claude-haiku-4.5', medium: 'openrouter/anthropic/claude-sonnet-5', large: 'openrouter/anthropic/claude-opus-5' })
+    expect(r.candidates.every((c) => c.id.startsWith('anthropic/') && !c.id.endsWith(':batch'))).toBe(true)
+  })
+
+  test('OpenRouter follows the provider order to pick the vendor', () => {
+    const r = computeTierRouting(openRouterCatalog, { ...DEFAULT_POLICY, providerOrder: ['openrouter', 'openai', 'anthropic'] }, ['openrouter'])
+    expect(r.tiers).toEqual({ small: 'openrouter/openai/gpt-5.5-mini', medium: 'openrouter/openai/gpt-5.5', large: 'openrouter/openai/gpt-5.5' })
+  })
+
+  test('OpenRouter ids are excluded by their model name, not the vendor prefix', () => {
+    expect(fake('openrouter', 'openai/o3', 2, 8).excluded).toBe('previous generation')
+    expect(fake('openrouter', 'openai/gpt-5.5:batch', 1.5, 9).excluded).toContain('OpenRouter variant')
   })
 
   test('overrides pin a tier and are reported as such', () => {

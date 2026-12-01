@@ -30,8 +30,9 @@ class and fills three tiers — **small** (review, chat, fast mode), **medium**
 The organization policy under **Organization → Models** tunes it: preference
 (cost / balanced / quality), provider order, whether premium ("pro") models
 may be used, and optional pins per tier. With OpenRouter first in the order
-every tier is `openrouter/openrouter/auto` and OpenRouter routes each request
-itself. Templates that still pin a model from a provider without a key fall
+the tiers are scored the same way over one vendor's models on OpenRouter (the
+next provider in the order, Anthropic by default), e.g.
+`openrouter/anthropic/claude-sonnet-5`; OpenRouter's auto-router is not used. Templates that still pin a model from a provider without a key fall
 back to the same-size tier.
 
 | Variable | Default | Purpose |
