@@ -115,7 +115,7 @@ export interface DeploymentStatusView {
 }
 
 export interface ProjectDeploymentView {
-  connection: { status: string; reconnectNeeded: boolean; workspaceName?: string; workspaceId?: string }
+  connection: { status: string; reconnectNeeded: boolean; workspaceName?: string; workspaceId?: string; authType?: 'oauth' | 'token' }
   target?: {
     targetId: string
     workspaceId: string
@@ -485,6 +485,7 @@ export async function getProjectDeployment(projectId: string): Promise<ProjectDe
       reconnectNeeded,
       ...(integration?.configJson?.workspaceName ? { workspaceName: String(integration.configJson.workspaceName) } : {}),
       ...(integration?.configJson?.workspaceId ? { workspaceId: String(integration.configJson.workspaceId) } : {}),
+      ...(integration?.configJson?.authType === 'oauth' || integration?.configJson?.authType === 'token' ? { authType: integration.configJson.authType as 'oauth' | 'token' } : {}),
     }
   }
   return {

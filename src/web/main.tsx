@@ -5221,7 +5221,7 @@ interface DeploymentTargetResponse {
   linkError?: string | null
 }
 interface DeploymentView {
-  connection: { status: string; reconnectNeeded: boolean; workspaceName?: string }
+  connection: { status: string; reconnectNeeded: boolean; workspaceName?: string; authType?: 'oauth' | 'token' }
   target?: DeploymentTargetResponse
   status?: { state: string; railwayStatus: string | null; serviceUrl: string | null; lastDeployedAt: string | null; deploymentUrl: string | null; linkState: 'valid' | 'invalid'; message?: string; stale?: boolean; lastCheckedAt?: string | null; error?: string | null }
   history: Array<{ deploymentId: string; status: string; railwayStatus: string | null; deploymentUrl: string | null; error: string | null; completedAt: string | null; createdAt: string }>
@@ -5309,6 +5309,42 @@ function DeploymentSuggestionCard({ namespace, context, onChanged, onChooseAnoth
 
 const DEPLOYMENT_BADGE: Record<string, string> = { success: 'completed', failed: 'error', unconfirmed: 'error', building: 'paused', deploying: 'paused', queued: 'paused', in_progress: 'paused', sleeping: 'idle', unknown: 'idle' }
 
+/** Railway refusing the stored credential, in any of the ways it is reported. */
+const RAILWAY_CREDENTIAL_PROBLEM = /rejected the credential|credential can no longer be read|needs reconnecting|reconnect railway/i
+
+/**
+ * Railway refused the organization's credential. OAuth connections reconnect
+ * in a popup; token connections (the only kind that can release) get their
+ * token replaced on the Integrations page, so a reconnect never silently
+ * downgrades a release-capable token to view-only OAuth.
+ */
+function RailwayReconnectNotice({ authType, canManage, onReconnected }: { authType?: 'oauth' | 'token'; canManage: boolean; onReconnected: () => void }) {
+  const [waiting, setWaiting] = useState(false)
+  const integrationsHref = '/organization?section=integrations'
+  const reconnect = () => {
+    const w = window.open('/api/oauth/railway/authorize', 'oauth-railway', 'width=720,height=820')
+    if (!w) { window.location.href = integrationsHref; return }
+    setWaiting(true)
+    const timer = window.setInterval(() => { if (w.closed) { window.clearInterval(timer); setWaiting(false); onReconnected() } }, 800)
+  }
+  return (
+    <div className="deployment-reconnect" role="alert">
+      <strong>Railway rejected Spaces’ connection</strong>
+      <p>The saved Railway {authType === 'token' ? 'token' : 'sign-in'} has expired, was revoked, or lost access, so Spaces can’t check or release this deployment. {authType === 'token' ? 'Paste a new workspace or project token to continue.' : 'Reconnect Railway to continue.'}</p>
+      {canManage ? (
+        <div className="button-row">
+          {authType === 'token'
+            ? <a className="primary-button" href={integrationsHref}>Update Railway token</a>
+            : <button type="button" className="primary-button" disabled={waiting} onClick={reconnect}>{waiting ? 'Waiting for sign-in…' : 'Reconnect Railway'}</button>}
+          {authType !== 'token' && <a className="ghost-button" href={integrationsHref}>Integrations</a>}
+        </div>
+      ) : (
+        <span className="text-subtle">Ask an organization owner or admin to reconnect Railway.</span>
+      )}
+    </div>
+  )
+}
+
 /** The project's Railway deployment: link one service + environment, see live status. */
 function ProjectDeploymentSection({ namespace, canManage }: { namespace: string | undefined; canManage: boolean }) {
   const [view, setView] = useState<DeploymentView | null>(null)
@@ -5379,6 +5415,21 @@ function ProjectDeploymentSection({ namespace, canManage }: { namespace: string 
   // The server decides who may link/refresh; the team-role prop is only a fallback.
   const canManageTarget = view?.canManage ?? canManage
 
+  // The same Railway failure can arrive as the link error, the refresh error and
+  // the status message; a rejected credential is shown once, as a reconnect prompt.
+  const rawProblems: Array<{ text: string; tone: 'error' | 'note' }> = []
+  if (view?.target?.linkState === 'invalid') rawProblems.push({ text: view.target.linkError ?? 'The linked target is no longer reachable. Re-link it.', tone: 'error' })
+  if (status?.stale && status.error) rawProblems.push({ text: `Last refresh could not reach Railway: ${status.error}. The state shown is the last known one.`, tone: 'error' })
+  if (status?.message && status.state !== 'success') rawProblems.push({ text: status.message, tone: 'note' })
+  const isCredentialProblem = (text: string) => RAILWAY_CREDENTIAL_PROBLEM.test(text)
+  const credentialProblem = Boolean(view?.connection.reconnectNeeded) || rawProblems.some((p) => isCredentialProblem(p.text))
+  const seen = new Set<string>()
+  const deploymentProblems = rawProblems.filter((p) => {
+    if (isCredentialProblem(p.text) || seen.has(p.text)) return false
+    seen.add(p.text)
+    return true
+  })
+
   return (
     <section className="deployment-section">
       <div className="section-header-row">
@@ -5389,11 +5440,13 @@ function ProjectDeploymentSection({ namespace, canManage }: { namespace: string 
           {!view?.target && canManageTarget && <button className="secondary-button" type="button" disabled={busy} onClick={() => setShowPicker((v) => !v)}>{showPicker ? 'Cancel' : 'Link target'}</button>}
         </div>
       </div>
-      {error && <p className="error-text">{error}</p>}
+      {error && !isCredentialProblem(error) && <p className="error-text">{error}</p>}
+      {(credentialProblem || (error && isCredentialProblem(error))) && view?.connection.status === 'connected' && (
+        <RailwayReconnectNotice authType={view.connection.authType} canManage={canManageTarget} onReconnected={() => { setError(''); void (view?.target ? refresh() : load()) }} />
+      )}
       {view?.connection.status !== 'connected' && (
         <p className="empty-state">Railway is not connected for this organization. Connect it under Organization → Integrations to link a target.</p>
       )}
-      {view?.connection.reconnectNeeded && <p className="error-text">Railway needs reconnecting under Organization → Integrations.</p>}
       {view?.connection.status === 'connected' && !view.target && !showPicker && (
         <p className="empty-state">{suggested?.mergeOnly
           ? 'This project delivers by merge only, as chosen. Link a target to release on each approved delivery.'
@@ -5416,9 +5469,7 @@ function ProjectDeploymentSection({ namespace, canManage }: { namespace: string 
               {status.deploymentUrl ? <> · <a href={status.deploymentUrl} target="_blank" rel="noreferrer">deployment ↗</a></> : null}
             </p>
           )}
-          {view.target.linkState === 'invalid' && <p className="error-text">{view.target.linkError ?? 'The linked target is no longer reachable. Re-link it.'}</p>}
-          {status?.stale && status.error && <p className="error-text">Last refresh could not reach Railway: {status.error}. The state shown is the last known one.</p>}
-          {status?.message && status.state !== 'success' && <p className="panel-subtitle">{status.message}</p>}
+          {deploymentProblems.map((problem) => <p key={problem.text} className={problem.tone === 'error' ? 'error-text' : 'panel-subtitle'}>{problem.text}</p>)}
           {view.history.length > 0 && (
             <ul className="deployment-history">
               {view.history.slice(0, 5).map((record) => (
