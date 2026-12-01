@@ -168,6 +168,34 @@ describe('artifact ownership API', () => {
     expect(repeat.status).toBe(409)
   })
 
+  test('TC-DEC-003: request-changes feedback reaches the producing agent verbatim', async () => {
+    const sql = getDb()
+    const [record] = await recordStageHandoffs({
+      runId: fx.runId, projectId: fx.projectA.projectId, stage: 'tasks', stepId: 't-feedback', feature: fx.dirId,
+      artifacts: [{ kind: 'document', path: 'tasks.md', version: 't1', label: 'Tasks' }],
+      owner: await resolveArtifactOwner(fx.projectA.projectId, 'specify'),
+    })
+    expect(record).toBeDefined()
+    const feedback = 'Please split the acceptance tests by story and name the reviewer for each task.'
+    const res = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/handoffs/${record!.handoffId}/decision`, await fx.cookieFor(fx.users.productOwner, ''), { outcome: 'request_changes', feedback })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { decision: { outcome: string; feedback: string } }
+    expect(body.decision.outcome).toBe('request_changes')
+    expect(body.decision.feedback).toBe(feedback)
+
+    const [event] = await sql<Array<{ feedback: string; stage: string; artifactPath: string }>>`
+      SELECT payload->>'feedback' AS feedback, payload->>'stage' AS stage, payload->>'artifactPath' AS "artifactPath"
+        FROM pipeline_events
+       WHERE run_id = ${fx.runId} AND kind = 'handoff_feedback' AND payload->>'handoffId' = ${record!.handoffId}`
+    expect(event?.feedback).toBe(feedback)
+    expect(event?.stage).toBe('tasks')
+    expect(event?.artifactPath).toBe('tasks.md')
+
+    const [run] = await sql<Array<{ notes: Array<{ stage: string; note: string }> }>>`
+      SELECT options_json->'reviewerNotes' AS notes FROM pipeline_runs WHERE run_id = ${fx.runId}`
+    expect(run?.notes?.some((note) => note.stage === 'tasks' && note.note === feedback)).toBe(true)
+  })
+
   test('TC-GAT-002: a gated hand-off is refused on the hand-off route (use_gate)', async () => {
     const sql = getDb()
     const gateId = await openGate({ runId: fx.runId, stepIndex: 0, kind: 'review', prompt: 'review' })
