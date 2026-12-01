@@ -207,14 +207,29 @@ describe('artifact ownership API', () => {
     expect(((await res.json()) as { error: string }).error).toBe('use_gate')
   })
 
-  test('TC-VIS-003/TC-VIS-004/TC-VIS-005: reassignment is admin-only and eligibility-checked', async () => {
-    const [ownership] = await getDb()<Array<{ ownershipId: string }>>`SELECT ownership_id AS "ownershipId" FROM artifact_ownership WHERE project_id = ${fx.projectA.projectId} AND artifact_path = 'spec.md'`
+  test('TC-VIS-003/TC-VIS-004/TC-VIS-005/TC-SEC-004: reassignment is admin-only, eligibility-checked and grants no membership', async () => {
+    const sql = getDb()
+    const [ownership] = await sql<Array<{ ownershipId: string }>>`SELECT ownership_id AS "ownershipId" FROM artifact_ownership WHERE project_id = ${fx.projectA.projectId} AND artifact_path = 'spec.md'`
+    const [before] = await sql<Array<{ count: number; adminRole: string | null }>>`
+      SELECT count(*)::int AS count, max(CASE WHEN tm.user_id = ${fx.users.admin} THEN tm.role END) AS "adminRole"
+        FROM team_members tm JOIN projects p ON p.team_id = tm.team_id
+       WHERE p.project_id = ${fx.projectA.projectId}`
+    expect(before!.count).toBe(3)
     const member = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/owner`, await fx.cookieFor(fx.users.productOwner, ''), { path: 'spec.md', userId: fx.users.admin })
     expect(member.status).toBe(403)
     const ineligible = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/owner`, await fx.cookieFor(fx.users.owner, ''), { path: 'spec.md', userId: fx.users.outsider })
     expect(ineligible.status).toBe(400)
     const ok = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/owner`, await fx.cookieFor(fx.users.owner, ''), { path: 'spec.md', userId: fx.users.admin })
     expect(ok.status).toBe(200)
+
+    // The new owner is accountable for the artifact, not added to the team and
+    // not given a different team role by the reassignment.
+    const [after] = await sql<Array<{ count: number; adminRole: string | null }>>`
+      SELECT count(*)::int AS count, max(CASE WHEN tm.user_id = ${fx.users.admin} THEN tm.role END) AS "adminRole"
+        FROM team_members tm JOIN projects p ON p.team_id = tm.team_id
+       WHERE p.project_id = ${fx.projectA.projectId}`
+    expect(after!.count).toBe(before!.count)
+    expect(after!.adminRole).toBe('admin')
     void ownership
   })
 

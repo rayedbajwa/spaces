@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright'
 import { closeDb, getDb } from '../src/lib/db'
 import { createSession, SESSION_COOKIE } from '../src/lib/auth'
-import { recordStageHandoffs } from '../src/lib/artifact-handoff-store'
+import { recordStageHandoffs, reassignArtifactOwner } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner } from '../src/lib/artifact-ownership'
 import { createHandoffFixture, type HandoffFixture } from './helpers/handoff-fixture'
 
@@ -116,6 +116,48 @@ describe('artifact hand-off viewer (Playwright)', () => {
       await page.waitForFunction(() => !!document.querySelector('.intent-viewer'), null, { timeout: 60_000 })
       await page.waitForFunction(() => !!document.querySelector('.owner-badge'), null, { timeout: 60_000 })
       expect(await page.locator('.owner-badge').first().isVisible()).toBe(true)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test('TC-E2E-003: the board shows a needs-an-owner item and clears it once resolved', async () => {
+    const sql = getDb()
+    // With no active Owner left, a stage with no explicit assignee resolves to
+    // repair_needed instead of guessing a person.
+    await sql`DELETE FROM team_members WHERE team_id = ${fx.teamId} AND user_id = ${fx.users.owner}`
+    const [record] = await recordStageHandoffs({
+      runId: fx.runId, projectId: fx.projectId, stage: 'verify', stepId: 'v-unowned', feature: fx.dirId,
+      artifacts: [{ kind: 'document', path: 'verification-report.md', version: 'e2e-unowned', label: 'Verification report' }],
+    })
+    expect(record?.state).toBe('pending')
+
+    const page = await context.newPage()
+    try {
+      await page.goto(`${server.baseUrl}/spaces/${encodeURIComponent(fx.projectCode ?? fx.projectSlug)}`, { waitUntil: 'domcontentloaded' })
+      await page.waitForFunction(() => !!document.querySelector('.project-page'), null, { timeout: 60_000 })
+      const panel = page.locator('.artifact-attention')
+      await panel.waitFor({ state: 'visible', timeout: 60_000 })
+      expect(await panel.locator('summary').textContent()).toContain('needs an owner: 1')
+      expect(await panel.textContent()).toContain('Verification report')
+
+      const [ownership] = await sql<Array<{ ownershipId: string }>>`
+        SELECT ownership_id AS "ownershipId" FROM artifact_ownership
+         WHERE project_id = ${fx.projectId} AND artifact_path = 'verification-report.md'`
+      const reassigned = await reassignArtifactOwner({
+        projectId: fx.projectId, ownershipId: ownership!.ownershipId,
+        newOwnerUserId: fx.users.productOwner, actorUserId: fx.users.owner, reason: 'e2e repair',
+      })
+      expect(reassigned.ok).toBe(true)
+
+      await page.reload({ waitUntil: 'domcontentloaded' })
+      await page.waitForFunction(() => !!document.querySelector('.project-page'), null, { timeout: 60_000 })
+      await page.waitForFunction(() => {
+        const panel = document.querySelector('.artifact-attention')
+        return !!panel && !panel.textContent?.includes('needs an owner')
+      }, null, { timeout: 60_000 })
+      expect(await page.locator('.artifact-attention').count()).toBe(1)
+      expect(await page.locator('.artifact-attention').textContent()).toContain('hand-offs: 1')
     } finally {
       await page.close()
     }
