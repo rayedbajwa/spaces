@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { getDb } from '../src/lib/db'
 import { applyGateDecisionToHandoffs, closeGateHandoffsTx, decideHandoff, getCurrentDecision, listIntentHandoffs, recordStageHandoffs, attachGateToStageHandoffs } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
+import { willOpenStageGate } from '../src/lib/artifact-handoff-notify'
 import { QUESTION_PATTERN } from '../src/lib/aidlc'
 import { answerPausedRun } from '../src/lib/run-store'
 import { createHandoffFixture, type HandoffFixture } from './helpers/handoff-fixture'
@@ -87,5 +88,16 @@ describe('hand-off ↔ gate projection', () => {
     expect(QUESTION_PATTERN.test('## Question 1: which database?')).toBe(true)
     expect(QUESTION_PATTERN.test('Your choice: A or B')).toBe(true)
     expect(QUESTION_PATTERN.test('The spec is complete.')).toBe(false)
+  })
+
+  test('TC-GAT-005: a stage is notified independently only when no gate will open', () => {
+    // Ungated, non-autonomous: no gate → the worker sends its own notification.
+    expect(willOpenStageGate({ willPauseForQuestion: false, autonomousMode: false, humanGate: false })).toBe(false)
+    // Autonomous and no question: still no gate.
+    expect(willOpenStageGate({ willPauseForQuestion: false, autonomousMode: true, humanGate: false })).toBe(false)
+    // A question pauses even in autonomous mode → the approval delivery is the notification.
+    expect(willOpenStageGate({ willPauseForQuestion: true, autonomousMode: true, humanGate: false })).toBe(true)
+    // A configured human gate pauses in non-autonomous mode → the approval delivery is the notification.
+    expect(willOpenStageGate({ willPauseForQuestion: false, autonomousMode: false, humanGate: true })).toBe(true)
   })
 })

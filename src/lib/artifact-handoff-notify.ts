@@ -34,6 +34,16 @@ export interface HandoffNotificationResult {
   outcome: 'delivered' | 'undeliverable'
 }
 
+/**
+ * Whether a stage will open a gate, in which case its approval delivery is the
+ * single hand-off notification and the worker must not also send one
+ * (FR-005/FR-017). Exported so the worker's gate-aware condition is unit-tested
+ * (TC-GAT-005).
+ */
+export function willOpenStageGate(input: { willPauseForQuestion?: boolean; autonomousMode?: boolean; humanGate?: boolean }): boolean {
+  return Boolean(input.willPauseForQuestion) || (!input.autonomousMode && Boolean(input.humanGate))
+}
+
 /** Absolute in-app link that opens the intent viewer focused on a hand-off. */
 export function handoffLinkUrl(input: { namespace: string; intentId: string | null; handoffId: string; origin?: string }): string {
   const base = (input.origin ?? process.env.PUBLIC_URL ?? 'http://localhost:3000').replace(/\/+$/, '')

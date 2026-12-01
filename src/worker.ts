@@ -58,7 +58,7 @@ import { notifyProject } from './lib/slack'
 import { stageSummary, summaryForGate } from './lib/approval-store'
 import { deliverApprovalRequestsForGate } from './lib/approval-notify'
 import { attachGateToStageHandoffs, listPendingStageHandoffs, recordStageHandoffs } from './lib/artifact-handoff-store'
-import { deliverArtifactHandoffs } from './lib/artifact-handoff-notify'
+import { deliverArtifactHandoffs, willOpenStageGate } from './lib/artifact-handoff-notify'
 import { listRepos } from './lib/project-registry'
 import { drainBudget } from './lib/drain'
 import { flushTracing } from './lib/tracing'
@@ -436,7 +436,7 @@ async function handleRunJob(runId: string, fromStage?: StageName, answer?: GateA
               template: run.templateJson, summary: stageSummary(h.summary, h.tail), feature: run.feature ?? null, repoTargets,
             })
             const step = run.templateJson?.steps?.[h.stepIndex] ?? run.templateJson?.steps?.find((s) => s.stage === h.stage)
-            const gateOpens = Boolean(h.willPauseForQuestion) || (!run.optionsJson?.autonomousMode && Boolean(step?.humanGate))
+            const gateOpens = willOpenStageGate({ willPauseForQuestion: h.willPauseForQuestion, autonomousMode: run.optionsJson?.autonomousMode, humanGate: step?.humanGate })
             if (!gateOpens) {
               const pending = await listPendingStageHandoffs(runId, h.stage)
               const [project] = await getDb()<Array<{ name: string; code: string | null; slug: string }>>`

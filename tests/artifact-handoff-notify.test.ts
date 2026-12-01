@@ -5,6 +5,8 @@ import { deliverArtifactHandoffs, notifyHandoffDecision, renotifyOwnership, type
 import { getHandoff, listArtifactHandoffsForRun, listArtifactOwnership, recordStageHandoffs } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
 import { saveGuardPolicy } from '../src/lib/guardrails-policy'
+import { deliverApprovalRequestsForGate } from '../src/lib/approval-notify'
+import { openGate } from '../src/lib/run-store'
 import { createHandoffFixture } from './helpers/handoff-fixture'
 
 /**
@@ -157,5 +159,35 @@ describe('reassignment and the action link', () => {
     expect(fixture.projectCode).toBeTruthy()
     expect(posted).toContain(`/spaces/${encodeURIComponent(fixture.projectCode!)}/intents/`)
     expect(posted).not.toContain(`/spaces/${encodeURIComponent(fixture.projectSlug)}/intents/`)
+  })
+})
+
+describe('decision confirmation', () => {
+  test('the recorded outcome is confirmed over Slack, and skipped without a channel', async () => {
+    await upsertAppIntegration({ orgId: fixture.orgId, kind: 'slack', status: 'connected', displayName: 'Slack', credentials: { access_token: 'xoxb-test' } })
+    const [handoff] = await pendingHandoffs()
+    await notifyHandoffDecision({ handoff: handoff!, project: { name: 'Hand-off Project', code: fixture.projectCode, slug: fixture.projectSlug }, outcome: 'approve_with_notes', feedback: 'looks good', decidedByName: 'Product Owner' })
+    expect(calls.some((c) => c.url.endsWith('chat.postMessage'))).toBe(true)
+    await disconnectAppIntegration(fixture.orgId, 'slack').catch(() => undefined)
+    calls.length = 0
+    await notifyHandoffDecision({ handoff: handoff!, project: { name: 'Hand-off Project', code: fixture.projectCode, slug: fixture.projectSlug }, outcome: 'request_changes', feedback: 'please redo' })
+    expect(calls.length).toBe(0)
+  })
+})
+
+describe('gated notification (FR-017)', () => {
+  test('TC-NOT-005: the approval delivery carries the stage artifacts and one action link', async () => {
+    await upsertAppIntegration({ orgId: fixture.orgId, kind: 'slack', status: 'connected', displayName: 'Slack', credentials: { access_token: 'xoxb-test' } })
+    const gateId = await openGate({ runId: fixture.runId, stepIndex: 0, kind: 'review', prompt: 'review' })
+    await recordStageHandoffs({
+      runId: fixture.runId, projectId: fixture.projectId, stage: 'review', stepId: 'r-gate', feature: fixture.dirId,
+      artifacts: [{ kind: 'document', path: 'code-review.md', version: 'gate-v1', label: 'Code review' }], gateId,
+      owner: await resolveArtifactOwner(fixture.projectId, 'review'),
+    })
+    await getDb()`UPDATE pipeline_runs SET status = 'paused', pause_kind = 'review', current_stage = 'review' WHERE run_id = ${fixture.runId}`
+    await deliverApprovalRequestsForGate(fixture.runId, fixture.projectId, 'review', 'review', 'Review the artifact.')
+    const posted = calls.filter((c) => c.url.endsWith('chat.postMessage')).map((c) => c.body).join('\n')
+    expect(posted).toContain('Code review')
+    expect(posted).toContain('/approvals/')
   })
 })
