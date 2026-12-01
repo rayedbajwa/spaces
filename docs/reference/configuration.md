@@ -30,13 +30,17 @@ class and fills three tiers — **small** (review, chat, fast mode), **medium**
 The organization policy under **Organization → Models** tunes it: preference
 (cost / balanced / quality), provider order, whether premium ("pro") models
 may be used, and optional pins per tier. With OpenRouter first in the order
-the tiers are scored the same way over one vendor's models on OpenRouter (the
-next provider in the order, Anthropic by default), e.g.
-`openrouter/anthropic/claude-sonnet-5`; OpenRouter's auto-router is not used. Templates that still pin a model from a provider without a key fall
+the tiers are scored the same way over one vendor's models on OpenRouter
+(chosen under **Models from**, else the next provider in the order: Anthropic
+by default), e.g. `openrouter/anthropic/claude-sonnet-5`; OpenRouter's
+auto-router is not used. OpenRouter's public model list is read live and
+cached for an hour, so models released there are routable and pinnable without
+an upgrade; if it cannot be reached the built-in catalog is used. Templates that still pin a model from a provider without a key fall
 back to the same-size tier.
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `OPENROUTER_MODELS_URL` | `https://openrouter.ai/api/v1/models` | Where OpenRouter's live model list is read from (hourly). |
 | `EMBEDDING_MODEL` | `openai/text-embedding-3-small` | Embedding model for the organization knowledge base; served by `OPENAI_API_KEY`, or through OpenRouter (`OPENROUTER_API_KEY`) for `openai/*` and `openrouter/<vendor>/<model>` ids. Without a usable key, knowledge search is full-text only. |
 | `EMBEDDING_DIMENSIONS` | `1536` | Size of the `vector` column; must match the model's output |
 

@@ -38,6 +38,8 @@ export interface ModelPolicy {
   allowPremium: boolean
   /** Explicit `provider/model` per tier; empty = automatic. */
   overrides: Partial<Record<ModelTier, string>>
+  /** Through OpenRouter: whose models fill the tiers ("anthropic", "openai", "google" …); empty = the next provider in the order. */
+  openRouterVendor?: string
 }
 
 export const DEFAULT_POLICY: ModelPolicy = {
@@ -68,11 +70,18 @@ export interface TierRouting {
   candidates: ScoredModel[]
   policy: ModelPolicy
   configuredProviders: ProviderId[]
+  /** Through OpenRouter: the vendor scored, and every vendor with routable models there. */
+  vendor?: string
+  vendors?: Array<{ id: string; models: number }>
+  /** Every model a tier may be pinned to for this provider, cheapest first. */
+  pinOptions: PinOption[]
 }
+
+export interface PinOption { spec: string; name: string; inputCost: number; outputCost: number; contextWindow: number }
 
 /** The vendor whose models fill the tiers when routing through OpenRouter. */
 export function openRouterVendor(policy: ModelPolicy): string {
-  return policy.providerOrder.find((p) => p !== 'openrouter') ?? 'anthropic'
+  return policy.openRouterVendor || (policy.providerOrder.find((p) => p !== 'openrouter') ?? 'anthropic')
 }
 
 // ---------------------------------------------------------------------------
@@ -87,6 +96,8 @@ export async function getModelPolicy(orgId: string): Promise<ModelPolicy> {
 export async function updateModelPolicy(orgId: string, patch: Partial<ModelPolicy>): Promise<ModelPolicy> {
   const current = await getModelPolicy(orgId)
   const next = normalizePolicy({ ...current, ...patch, overrides: { ...(patch.overrides ?? current.overrides) } })
+  // An empty vendor clears the choice (back to the next provider in the order).
+  if (patch.openRouterVendor === '') delete next.openRouterVendor
   const sql = getDb()
   await sql`
     INSERT INTO org_memory (org_id, model_policy_json) VALUES (${orgId}, ${sql.json(next as never)})
@@ -105,11 +116,13 @@ export function normalizePolicy(raw: Partial<ModelPolicy>): ModelPolicy {
     const v = raw.overrides?.[tier]?.trim()
     if (v) overrides[tier] = v
   }
+  const vendor = typeof raw.openRouterVendor === 'string' ? raw.openRouterVendor.trim().toLowerCase() : ''
   return {
     preference: raw.preference === 'cost' || raw.preference === 'quality' ? raw.preference : 'balanced',
     providerOrder: order,
     allowPremium: Boolean(raw.allowPremium),
     overrides,
+    ...(/^[a-z0-9][a-z0-9._-]*$/.test(vendor) ? { openRouterVendor: vendor } : {}),
   }
 }
 
@@ -122,7 +135,7 @@ export function computeTierRouting(catalog: CatalogModel[], policy: ModelPolicy,
   const provider = policy.providerOrder.find((p) => configured.includes(p)) ?? configured[0] ?? null
   const reasons: Record<ModelTier, string> = { small: '', medium: '', large: '' }
   if (!provider) {
-    return { provider: null, tiers: { small: '', medium: '', large: '' }, reasons: { small: 'no provider key', medium: 'no provider key', large: 'no provider key' }, candidates: [], policy, configuredProviders: configured }
+    return { provider: null, tiers: { small: '', medium: '', large: '' }, reasons: { small: 'no provider key', medium: 'no provider key', large: 'no provider key' }, candidates: [], policy, configuredProviders: configured, pinOptions: [] }
   }
 
   // OpenRouter lists hundreds of models from many vendors whose version numbers
@@ -189,7 +202,37 @@ export function computeTierRouting(catalog: CatalogModel[], policy: ModelPolicy,
   reasons.large = describe(large, large?.premium ? 'premium model of the newest generation (allowed by policy)' : policy.preference === 'cost' ? 'same as medium (cost preference)' : 'most capable non-premium model of the newest generation')
 
   const tiers = applyOverrides({ small: small?.spec ?? '', medium: medium?.spec ?? '', large: large?.spec ?? '' }, policy, reasons)
-  return { provider, tiers, reasons, candidates: byCost(scored), policy, configuredProviders: configured }
+  const pinOptions = pinOptionsFor(catalog, provider)
+  const openRouter = provider === 'openrouter' ? { vendor: vendor.slice(0, -1), vendors: vendorsOf(catalog) } : {}
+  return { provider, tiers, reasons, candidates: byCost(scored), policy, configuredProviders: configured, pinOptions, ...openRouter }
+}
+
+/** Every chat model of the provider a tier may be pinned to: current or not, but text-capable and priced. */
+function pinOptionsFor(catalog: CatalogModel[], provider: string): PinOption[] {
+  return catalog
+    .filter((m) => m.provider === provider && m.blendedCost > 0 && (!m.excluded || /previous generation|snapshot/.test(m.excluded)))
+    .sort((a, b) => a.spec.localeCompare(b.spec))
+    .map((m) => ({ spec: m.spec, name: m.name, inputCost: m.inputCost, outputCost: m.outputCost, contextWindow: m.contextWindow }))
+}
+
+/** OpenRouter vendors with at least one routable model, most models first. */
+function vendorsOf(catalog: CatalogModel[]): Array<{ id: string; models: number }> {
+  const counts = new Map<string, number>()
+  for (const m of catalog) {
+    if (m.provider !== 'openrouter' || m.excluded || m.blendedCost <= 0 || !m.id.includes('/')) continue
+    const v = m.id.split('/')[0]!
+    if (v === 'openrouter') continue
+    counts.set(v, (counts.get(v) ?? 0) + 1)
+  }
+  return [...counts].map(([id, models]) => ({ id, models })).sort((a, b) => b.models - a.models || a.id.localeCompare(b.id))
+}
+
+/** Pins that name no known model, for the API to reject before a run fails on them. */
+export async function unknownPins(overrides: Partial<Record<ModelTier, string>>): Promise<string[]> {
+  const specs = Object.values(overrides).map((v) => v?.trim()).filter((v): v is string => Boolean(v))
+  if (!specs.length) return []
+  const known = new Set((await loadModelCatalog()).map((m) => m.spec))
+  return specs.filter((s) => !known.has(s))
 }
 
 function applyOverrides(tiers: TierModels, policy: ModelPolicy, reasons: Record<ModelTier, string>): TierModels {

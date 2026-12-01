@@ -7,6 +7,7 @@
 
 import { ModelRuntime } from '@earendil-works/pi-coding-agent'
 import { log } from './logger'
+import { loadOpenRouterLiveModels } from './openrouter-live'
 
 const catalogLog = log.child({ mod: 'model-catalog' })
 
@@ -43,6 +44,7 @@ const EXCLUDE_PATTERNS: Array<[RegExp, string]> = [
   [/deep-research|search-preview|computer-use|codex-spark|owl-alpha/i, 'special-purpose model'],
   [/-\d{8}$|-\d{4}-\d{2}-\d{2}$|-\d{4}$/, 'dated snapshot (the alias is routed instead)'],
   [/chat-latest|latest$/i, 'floating alias'],
+  [/-exp(-|$)|experimental/i, 'experimental build'],
   [/free$/i, 'free tier (rate-limited)'],
   [/:batch$|:floor$|:nitro$|:extended$|:thinking$|:online$/i, 'OpenRouter variant (the base model is routed instead)'],
   [/gpt-oss|gpt-3\.5|^gpt-4$|gpt-4-turbo|gpt-4\.1|gpt-4o/i, 'previous generation'],
@@ -96,8 +98,8 @@ export function describeCatalogModel(model: { provider: string; id: string; name
 
 let cached: Promise<CatalogModel[]> | undefined
 
-/** All models the runtime knows (cached for the process; the registry is static). */
-export function loadModelCatalog(): Promise<CatalogModel[]> {
+/** Models the runtime ships with (cached for the process; the registry is static). */
+function loadStaticCatalog(): Promise<CatalogModel[]> {
   if (!cached) {
     cached = (async () => {
       const runtime = await ModelRuntime.create()
@@ -110,4 +112,21 @@ export function loadModelCatalog(): Promise<CatalogModel[]> {
     })
   }
   return cached
+}
+
+/**
+ * All models routing can choose from: the runtime's catalog plus OpenRouter
+ * models released since it shipped (openrouter-live.ts, refreshed hourly).
+ */
+export async function loadModelCatalog(): Promise<CatalogModel[]> {
+  const [base, live] = await Promise.all([loadStaticCatalog(), loadOpenRouterLiveModels()])
+  return mergeLiveOpenRouter(base, live)
+}
+
+/** Add live OpenRouter models the static catalog lacks (pure, for tests). */
+export function mergeLiveOpenRouter(base: CatalogModel[], live: Parameters<typeof describeCatalogModel>[0][] | Array<Omit<Parameters<typeof describeCatalogModel>[0], 'provider'>>): CatalogModel[] {
+  if (!live.length) return base
+  const known = new Set(base.filter((m) => m.provider === 'openrouter').map((m) => m.id))
+  const added = live.filter((m) => !known.has(m.id)).map((m) => describeCatalogModel({ ...m, provider: 'openrouter' }))
+  return added.length ? [...base, ...added] : base
 }

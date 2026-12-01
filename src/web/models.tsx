@@ -37,9 +37,14 @@ interface Routing {
   tiers: Record<Tier, string>
   reasons: Record<Tier, string>
   candidates: Candidate[]
-  policy: { preference: 'cost' | 'balanced' | 'quality'; providerOrder: Provider[]; allowPremium: boolean; overrides: Partial<Record<Tier, string>> }
+  policy: { preference: 'cost' | 'balanced' | 'quality'; providerOrder: Provider[]; allowPremium: boolean; overrides: Partial<Record<Tier, string>>; openRouterVendor?: string }
   configuredProviders: Provider[]
+  vendor?: string
+  vendors?: Array<{ id: string; models: number }>
+  pinOptions: PinOption[]
 }
+
+interface PinOption { spec: string; name: string; inputCost: number; outputCost: number; contextWindow: number }
 
 const PROVIDER_LABEL: Record<Provider, string> = { anthropic: 'Anthropic', openrouter: 'OpenRouter', openai: 'OpenAI' }
 const TIER_HINT: Record<Tier, string> = {
@@ -151,7 +156,7 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
         <div className="team-section-head">
           <h3>Model routing</h3>
           <span className="panel-subtitle">{routing.provider === 'openrouter'
-            ? 'No model is hard-coded. Through OpenRouter, Spaces scores one vendor’s models (the first direct provider in the order below) by price, generation and size, and fills three tiers.'
+            ? 'No model is hard-coded. Through OpenRouter, Spaces scores one vendor’s models by price, generation and size, and fills three tiers. OpenRouter’s model list is read live, so new models show up here without an update.'
             : 'No model is hard-coded. For the provider in use, Spaces scores the catalog by price, generation and size, and fills three tiers.'}</span>
         </div>
         {error && <p className="error-text">{error}</p>}
@@ -164,6 +169,17 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
           <button type="button" className="ghost-button" style={{ marginLeft: 'auto' }} disabled={busy} onClick={() => void load(true)}>Recompute</button>
         </div>
 
+        {routing.provider === 'openrouter' && routing.vendors && routing.vendors.length > 0 && (
+          <label className="routing-vendor">
+            <span className="text-subtle">Models from</span>
+            <select value={policy.openRouterVendor ?? ''} disabled={busy || !canEdit} onChange={(e) => void save({ openRouterVendor: e.target.value })}>
+              <option value="">{`automatic (${routing.vendor ?? 'anthropic'})`}</option>
+              {routing.vendors.map((v) => <option key={v.id} value={v.id}>{v.id} · {v.models} model{v.models === 1 ? '' : 's'}</option>)}
+            </select>
+            <span className="text-subtle">The vendor whose line fills the tiers. Pins below can name any model.</span>
+          </label>
+        )}
+
         <div className="tier-grid">
           {(['small', 'medium', 'large'] as Tier[]).map((tier) => (
             <div key={tier} className={`tier-card ${tier}`}>
@@ -172,11 +188,14 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
               <div className="tier-reason">{routing.reasons[tier]}</div>
               <div className="tier-hint">{TIER_HINT[tier]}</div>
               {canEdit && (
-                <select className="tier-pin" value={policy.overrides[tier] ?? ''} disabled={busy} onChange={(e) => void save({ overrides: { ...policy.overrides, [tier]: e.target.value || undefined } })} title="Pin a specific model for this tier, or leave automatic">
-                  <option value="">automatic</option>
-                  {policy.overrides[tier] && !routing.candidates.some((c) => c.spec === policy.overrides[tier]) && <option value={policy.overrides[tier]}>{policy.overrides[tier]}</option>}
-                  {routing.candidates.map((c) => <option key={c.spec} value={c.spec}>{c.name} · {money(c.inputCost)}/{money(c.outputCost)} per M</option>)}
-                </select>
+                <PinPicker
+                  tier={tier}
+                  pinned={policy.overrides[tier] ?? ''}
+                  options={routing.pinOptions}
+                  busy={busy}
+                  money={money}
+                  onPin={(spec) => save({ overrides: { ...policy.overrides, [tier]: spec || undefined } })}
+                />
               )}
             </div>
           ))}
@@ -248,6 +267,48 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
         </section>
       )}
     </>
+  )
+}
+
+/**
+ * Pin a tier to any model of the routing provider: type to search the list
+ * (hundreds through OpenRouter), or clear it to go back to automatic.
+ */
+function PinPicker({ tier, pinned, options, busy, money, onPin }: {
+  tier: Tier
+  pinned: string
+  options: PinOption[]
+  busy: boolean
+  money: (n: number) => string
+  onPin: (spec: string) => Promise<void>
+}) {
+  const [draft, setDraft] = useState(pinned)
+  useEffect(() => setDraft(pinned), [pinned])
+  const listId = `pin-options-${tier}`
+  const value = draft.trim()
+  const known = !value || options.some((o) => o.spec === value)
+  const dirty = value !== pinned
+  return (
+    <form className="tier-pin" onSubmit={(e) => { e.preventDefault(); if (dirty && known) void onPin(value) }}>
+      <input
+        list={listId}
+        value={draft}
+        disabled={busy}
+        placeholder="automatic — type to pin a model"
+        aria-label={`Pin the ${tier} tier to a model`}
+        autoComplete="off"
+        spellCheck={false}
+        onChange={(e) => setDraft(e.target.value)}
+      />
+      <datalist id={listId}>
+        {options.map((o) => <option key={o.spec} value={o.spec}>{o.name} · {money(o.inputCost)}/{money(o.outputCost)} per M · {Math.round(o.contextWindow / 1000)}k</option>)}
+      </datalist>
+      <div className="tier-pin-actions">
+        {dirty && <button type="submit" className="primary-button" disabled={busy || !known}>{value ? 'Pin' : 'Use automatic'}</button>}
+        {!dirty && pinned && <button type="button" className="ghost-button" disabled={busy} onClick={() => { setDraft(''); void onPin('') }}>Unpin</button>}
+        {!known && <span className="error-text">Not a known model</span>}
+      </div>
+    </form>
   )
 }
 

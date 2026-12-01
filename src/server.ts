@@ -32,7 +32,7 @@ import { listLiveWorkers } from './lib/worker-registry'
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
 import type { AssistantChatTurn } from './lib/aidlc'
 import { checkProviderKeys } from './lib/provider-check'
-import { defaultModel, getModelPolicy, getTierRouting, updateModelPolicy, warmModelRouting, type ModelPolicy } from './lib/model-policy'
+import { defaultModel, getModelPolicy, getTierRouting, unknownPins, updateModelPolicy, warmModelRouting, type ModelPolicy } from './lib/model-policy'
 import {
   createKnowledgeSource, deleteKnowledgeDocument, deleteKnowledgeSource, getKnowledgeSource, getKnowledgeStatus,
   indexKnowledgeDocument, KNOWLEDGE_SOURCE_KINDS, listKnowledgeDocuments, listKnowledgeSources, resetKnowledgeSourceCursor,
@@ -888,6 +888,12 @@ async function route(req: Request): Promise<Response> {
   if (method === 'PUT' && url.pathname === '/api/org/models') {
     const denied = requireOrgAdmin('Only team owners or admins can change model routing.'); if (denied) return denied
     const body = await readJson<Partial<ModelPolicy>>(req)
+    if (body.overrides) {
+      const current = await getModelPolicy(await orgIdOf())
+      const changed = Object.fromEntries(Object.entries(body.overrides).filter(([tier, spec]) => spec && spec !== current.overrides[tier as keyof typeof current.overrides]))
+      const unknown = await unknownPins(changed)
+      if (unknown.length) return sendJson(400, { error: `Unknown model: ${unknown.join(', ')}. Pick one from the list (the format is provider/model, e.g. openrouter/anthropic/claude-sonnet-5).` })
+    }
     await updateModelPolicy(await orgIdOf(), body)
     const routing = await getTierRouting(await orgIdOf(), true)
     serverLog.info('model policy updated', { by: auth?.user.email ?? 'local', preference: routing.policy.preference, provider: routing.provider, ...routing.tiers })

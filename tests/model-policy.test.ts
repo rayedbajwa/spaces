@@ -98,6 +98,27 @@ describe('computeTierRouting', () => {
     expect(r.tiers).toEqual({ small: 'openrouter/openai/gpt-5.5-mini', medium: 'openrouter/openai/gpt-5.5', large: 'openrouter/openai/gpt-5.5' })
   })
 
+  test('a chosen OpenRouter vendor wins over the provider order', () => {
+    const r = computeTierRouting(openRouterCatalog, { ...DEFAULT_POLICY, providerOrder: ['openrouter', 'anthropic', 'openai'], openRouterVendor: 'openai' }, ['openrouter'])
+    expect(r.vendor).toBe('openai')
+    expect(r.tiers.medium).toBe('openrouter/openai/gpt-5.5')
+  })
+
+  test('OpenRouter routing lists its vendors and lets a tier pin any of its models', () => {
+    const r = computeTierRouting(openRouterCatalog, { ...DEFAULT_POLICY, providerOrder: ['openrouter', 'anthropic', 'openai'] }, ['openrouter'])
+    expect(r.vendors).toEqual([{ id: 'anthropic', models: 4 }, { id: 'openai', models: 2 }, { id: 'qwen', models: 1 }])
+    const pins = r.pinOptions.map((p) => p.spec)
+    expect(pins).toContain('openrouter/qwen/qwen3-coder')
+    expect(pins).toContain('openrouter/openai/gpt-5.5')
+    expect(pins).not.toContain('openrouter/anthropic/claude-haiku-4.5:batch')
+  })
+
+  test('normalizePolicy keeps a sane vendor id and drops junk', () => {
+    expect(normalizePolicy({ openRouterVendor: ' Google ' }).openRouterVendor).toBe('google')
+    expect(normalizePolicy({ openRouterVendor: '../etc' }).openRouterVendor).toBeUndefined()
+    expect(normalizePolicy({}).openRouterVendor).toBeUndefined()
+  })
+
   test('OpenRouter ids are excluded by their model name, not the vendor prefix', () => {
     expect(fake('openrouter', 'openai/o3', 2, 8).excluded).toBe('previous generation')
     expect(fake('openrouter', 'openai/gpt-5.5:batch', 1.5, 9).excluded).toContain('OpenRouter variant')

@@ -1842,6 +1842,11 @@ export async function createConfiguredModelRuntime(orgId?: string): Promise<Mode
     const key = (stored as Record<string, string | undefined>)[provider]?.trim() || (orgId ? undefined : process.env[envKey]?.trim())
     if (key) await runtime.setRuntimeApiKey(provider, key)
   }
+  // OpenRouter models released since the runtime shipped, so a routed or pinned one resolves.
+  if (runtime.hasConfiguredAuth('openrouter')) {
+    const { registerOpenRouterLiveModels } = await import('./openrouter-live')
+    await registerOpenRouterLiveModels(runtime as never).catch((error) => aidlcLog.warn('could not add live OpenRouter models', { error: error instanceof Error ? error.message : String(error) }))
+  }
   return runtime
 }
 
