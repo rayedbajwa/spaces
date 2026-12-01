@@ -11,8 +11,11 @@
  * The organization policy (stored in org_memory.model_policy_json, edited on
  * the Organization page) shifts the choice towards cost or quality, orders the
  * providers, allows or forbids premium ("pro") models, and can pin a tier
- * explicitly. With OpenRouter every tier is `openrouter/openrouter/auto`:
- * OpenRouter routes, we do not.
+ * explicitly. Through OpenRouter the tiers are scored the same way over one
+ * vendor's models there (the first direct provider in the order, Anthropic by
+ * default): its auto-router can reject a request outright when the key's
+ * guardrails or the reasoning effort leave it no model, and a vendor's line is
+ * what the tier logic knows how to read.
  */
 
 import { getDb } from './db'
@@ -67,7 +70,10 @@ export interface TierRouting {
   configuredProviders: ProviderId[]
 }
 
-export const OPENROUTER_AUTO = 'openrouter/openrouter/auto'
+/** The vendor whose models fill the tiers when routing through OpenRouter. */
+export function openRouterVendor(policy: ModelPolicy): string {
+  return policy.providerOrder.find((p) => p !== 'openrouter') ?? 'anthropic'
+}
 
 // ---------------------------------------------------------------------------
 // Policy storage
@@ -119,14 +125,10 @@ export function computeTierRouting(catalog: CatalogModel[], policy: ModelPolicy,
     return { provider: null, tiers: { small: '', medium: '', large: '' }, reasons: { small: 'no provider key', medium: 'no provider key', large: 'no provider key' }, candidates: [], policy, configuredProviders: configured }
   }
 
-  // OpenRouter routes itself; we hand it every request and stay out of the way.
-  if (provider === 'openrouter') {
-    const tiers = applyOverrides({ small: OPENROUTER_AUTO, medium: OPENROUTER_AUTO, large: OPENROUTER_AUTO }, policy, reasons)
-    for (const t of ['small', 'medium', 'large'] as ModelTier[]) if (!reasons[t]) reasons[t] = 'OpenRouter picks the model per request'
-    return { provider, tiers, reasons, candidates: [], policy, configuredProviders: configured }
-  }
-
-  const all = catalog.filter((m) => m.provider === provider && !m.excluded && m.blendedCost > 0)
+  // OpenRouter lists hundreds of models from many vendors whose version numbers
+  // do not compare; score one vendor's line there, like a direct provider.
+  const vendor = provider === 'openrouter' ? `${openRouterVendor(policy)}/` : ''
+  const all = catalog.filter((m) => m.provider === provider && m.id.startsWith(vendor) && !m.excluded && m.blendedCost > 0)
   const scored = scoreModels(all)
   const byCost = (list: ScoredModel[]) => [...list].sort((a, b) => a.blendedCost - b.blendedCost || b.generation - a.generation)
   const cheapest = (list: ScoredModel[]) => byCost(list)[0]
