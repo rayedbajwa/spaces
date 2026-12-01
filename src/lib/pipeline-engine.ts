@@ -5,6 +5,7 @@ import { summarizeVerification } from './verification-summary'
 import { promisify } from 'node:util'
 import {
   AIDLCFlow,
+  QUESTION_PATTERN,
   findLatestFeatureDirAbsolute,
   runAIDLCParallelSubAgents,
   type FlowOptions,
@@ -64,7 +65,7 @@ export interface PipelineEngineSinks {
   onStageStart?: (ctx: { stage: StageName; index: number; total: number }) => void
   onParallelProgress?: (stepId: string, event: ParallelSubAgentProgressEvent) => void
   onBranch?: (from: string, to: string, reason: string) => void
-  onStageHandoff?: (handoff: { stepIndex: number; stepId: string; stage: string; model?: string; tail: string; summary?: string; summaryHash?: string }) => Promise<void> | void
+  onStageHandoff?: (handoff: { stepIndex: number; stepId: string; stage: string; model?: string; tail: string; summary?: string; summaryHash?: string; willPauseForQuestion?: boolean }) => Promise<void> | void
 }
 
 export interface PipelineEngineDryRunPlan {
@@ -357,6 +358,9 @@ export class PipelineEngine {
             tail: raw,
             summary: compaction.compacted ? text : undefined,
             summaryHash: compaction.hash,
+            // The engine's own pause decision, so the worker does not pattern-match
+            // the truncated tail to decide whether a gate will open (FR-005/017).
+            willPauseForQuestion: QUESTION_PATTERN.test(trimmed),
           })
         } catch {
           // never fail the run because of a handoff persistence hiccup

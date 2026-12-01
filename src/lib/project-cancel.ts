@@ -11,6 +11,7 @@
 
 import { getDb } from './db'
 import { invalidateApprovalRequestsForRunTx } from './approval-store'
+import { closeHandoffsForRunTx } from './artifact-handoff-store'
 import { log } from './logger'
 import type { ProjectRow } from './project-registry'
 
@@ -40,6 +41,7 @@ export async function cancelProjectWork(project: ProjectRow, reason: string): Pr
       for (const runId of runIds) {
         await tx`INSERT INTO pipeline_events (run_id, kind, payload) VALUES (${runId}, 'cancelled', ${tx.json({ reason } as never)})`
         await invalidateApprovalRequestsForRunTx(tx, runId)
+        await closeHandoffsForRunTx(tx, runId, reason)
       }
     }
     await tx`UPDATE project_agents SET status = 'idle', current_job_id = NULL WHERE project_id = ${project.projectId} AND status IN ('busy', 'warming')`

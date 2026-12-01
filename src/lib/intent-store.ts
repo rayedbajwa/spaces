@@ -187,6 +187,20 @@ export async function getIntentDocuments(intentId: string): Promise<IntentDocume
   return rows.map((r) => ({ ...r, updatedAt: new Date(r.updatedAt).toISOString() }))
 }
 
+/** A document's path and version, without its content: for ownership/hand-off joins. */
+export interface IntentDocumentVersion {
+  path: string
+  kind: string
+  sha256: string
+}
+
+/** Every stored document version of an intent (path, kind, sha256), ordered by path. */
+export async function listIntentDocumentVersions(intentId: string): Promise<IntentDocumentVersion[]> {
+  return await getDb()<IntentDocumentVersion[]>`
+    SELECT path, kind, sha256 FROM intent_documents WHERE intent_id = ${intentId} ORDER BY path
+  `
+}
+
 type Tx = TransactionSql<Record<string, never>>
 
 /**

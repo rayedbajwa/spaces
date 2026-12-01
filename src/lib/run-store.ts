@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Sql, TransactionSql } from 'postgres'
 import { getDb } from './db'
 import { markSlackGatePromptsDecided } from './slack-gate-prompts'
+import { applyGateDecisionToHandoffs, closeGateHandoffsTx } from './artifact-handoff-store'
 import type { FlowOptions, PauseKind, StageName } from './aidlc'
 import type { PipelineTemplate } from './pipeline-template'
 
@@ -273,7 +274,7 @@ export async function answerPausedRun(input: {
     summaryShown: string | null
     decidedBy: string
     /** Which surface recorded the decision; the event payload records it. */
-    via?: 'link' | 'slack'
+    via?: 'link' | 'slack' | 'app'
   }
 }): Promise<{ ok: true; stage: StageName | null; pauseKind: 'review' | 'clarification' } | { ok: false; reason: 'not_waiting' | 'archived' }> {
   const sql = getDb()
@@ -330,6 +331,16 @@ export async function answerPausedRun(input: {
          WHERE consumed_at IS NULL
            AND request_id IN (SELECT request_id FROM approval_requests WHERE gate_id = ${gate.gateId})
       `
+      // The gate's single decision is the hand-off decision: project it onto
+      // every hand-off of the stage in the same transaction, so they can never diverge.
+      const [canonical] = await tx<Array<{ decisionId: string }>>`
+        SELECT decision_id AS "decisionId" FROM approval_decisions WHERE gate_id = ${gate.gateId}`
+      if (canonical) {
+        await applyGateDecisionToHandoffs(tx, gate.gateId, {
+          approvalDecisionId: canonical.decisionId, outcome: decision.outcome,
+          feedback: decision.feedback, summaryShown: decision.summaryShown, decidedBy: decision.decidedBy,
+        })
+      }
     } else if (gate?.gateId) {
       // Any other resolution path (in-app answer, cancellation) invalidates
       // outstanding links as well, so none can still act (FR-012).
@@ -339,6 +350,8 @@ export async function answerPausedRun(input: {
          WHERE consumed_at IS NULL
            AND request_id IN (SELECT request_id FROM approval_requests WHERE gate_id = ${gate.gateId})
       `
+      // The gate is gone: its hand-offs are no longer actionable (TC-GAT-003).
+      await closeGateHandoffsTx(tx, gate.gateId, 'gate resolved without a decision')
     }
     const payload = { runId: input.runId, ...(run.stage ? { fromStage: run.stage } : {}), answer: { text: input.answer, pauseKind: run.pauseKind } }
     await tx`

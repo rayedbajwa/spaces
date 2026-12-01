@@ -211,6 +211,8 @@ async function reconcileIneligibleAssignmentsInTransaction(tx: any, projectId: s
 export async function reconcileProjectAssignments(projectId: string, actorUserId?: string): Promise<void> {
   const sql = getDb()
   await sql.begin((tx) => reconcileIneligibleAssignmentsInTransaction(tx, projectId, actorUserId))
+  // Owners who just lost eligibility must not keep actionable hand-offs (FR-014).
+  await import('./artifact-handoff-store').then((m) => m.reResolveHandoffsForProject(projectId)).catch(() => undefined)
 }
 
 export async function migrateProjectResponsibilities(projectId: string, actorUserId?: string): Promise<{ repairNeeded: boolean; responsibilities: ResponsibilityView[] }> {

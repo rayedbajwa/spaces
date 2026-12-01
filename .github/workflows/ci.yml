@@ -177,6 +177,15 @@ jobs:
           ENCRYPTION_KEY: ci-test-encryption-key-not-a-real-secret-value
         run: bun test tests/intake-store.test.ts tests/intake-conversion.test.ts tests/intake-connectors.test.ts tests/intake-routing.test.ts tests/intake-migration.test.ts tests/datadog-integration.test.ts tests/outbound-store.test.ts tests/outbound-delivery.test.ts tests/outbound-payload-context.test.ts tests/slack-identity.test.ts tests/slack-interactions.test.ts tests/intake-api.test.ts tests/intake-outbound.e2e.test.ts
 
+      # Artifact ownership and persona hand-off (015). The store/gate suites are
+      # DB-backed, the API suite starts its own server on :3131 and the browser
+      # suite on :3132, so they run after the browser install above.
+      - name: Run artifact ownership and hand-off tests
+        env:
+          DATABASE_URL: postgres://aidlc:aidlc@localhost:5432/aidlc
+          ENCRYPTION_KEY: ci-test-encryption-key-not-a-real-secret-value
+        run: bun test tests/artifact-ownership.test.ts tests/artifact-handoff-store.test.ts tests/artifact-handoff-gate.test.ts tests/artifact-handoff-api.test.ts tests/artifact-handoff.e2e.test.ts tests/artifact-handoff-notify.test.ts
+
       - name: Stop responsibility server
         if: always()
         run: |

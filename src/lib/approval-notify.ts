@@ -40,6 +40,8 @@ export interface ApprovalNotifyTarget {
   responsibility?: string | null
   fallback?: boolean
   origin?: string
+  /** The stage's artifacts, so a gated notification also carries the hand-off list. */
+  artifacts?: Array<{ label: string; path: string }>
 }
 
 /** Absolute link to the one-time approval page; falls back to PUBLIC_URL. */
@@ -71,7 +73,12 @@ async function deliverOne(created: CreatedApprovalRequest, target: ApprovalNotif
   const prompt = target.kind === 'review'
     ? renderGateActions({ gateId: request.gateId, project: target.project, stage: target.stage, kind: 'review', summary: target.summary ?? request.summary, link })
     : renderQuestionThread({ project: target.project, stage: target.stage, question: target.summary ?? request.summary, link })
-  const maskedPrompt = policy ? maskOutputDeep(prompt, policy) : prompt
+  const artifactLines = (target.artifacts ?? []).map((a) => `• ${a.label} (${a.path})`).join('\n')
+  const artifactBlocks = artifactLines
+    ? [{ type: 'section', text: { type: 'mrkdwn', text: `*Artifacts in this hand-off*\n${artifactLines}` } }]
+    : []
+  const promptText = artifactLines ? `${prompt.text}\n\nArtifacts in this hand-off:\n${artifactLines}` : prompt.text
+  const maskedPrompt = policy ? maskOutputDeep({ text: promptText, blocks: [...prompt.blocks, ...artifactBlocks] }, policy) : { text: promptText, blocks: [...prompt.blocks, ...artifactBlocks] }
   const slack = await postDirectMessage({ orgId, email: request.recipientEmail, text: maskedPrompt.text, blocks: maskedPrompt.blocks })
   if (slack.ok) {
     await saveSlackGatePrompt({
@@ -97,6 +104,7 @@ async function deliverOne(created: CreatedApprovalRequest, target: ApprovalNotif
       ``,
       `Stage: ${target.stage}${role ? `\nResponsibility: ${role}` : ''}`,
       summary ? `\n${summary}` : '',
+      artifactLines ? `\nArtifacts in this hand-off:\n${artifactLines}` : '',
       ``,
       `Decide here (personal, single use): ${link}`,
       ``,
@@ -161,10 +169,14 @@ export async function deliverApprovalRequestsForGate(
   })
   if (created.length === 0) return
   const role = STANDARD_RESPONSIBILITIES.find((item) => item.key === recipients.responsibilityKey)?.name ?? recipients.responsibilityKey
+  const artifacts = await import('./artifact-handoff-store')
+    .then((m) => m.listPendingStageHandoffs(runId, stage))
+    .then((rows) => rows.map((r) => ({ label: r.artifactLabel ?? r.artifactPath, path: r.artifactPath })))
+    .catch(() => [])
   await notifyApprovalRequests(created, {
     project: { projectId, name: project.name, code: project.code, slug: project.slug },
     stage, kind, summary: summary ?? null, responsibility: role,
-    fallback: recipients.fallback, origin: process.env.PUBLIC_URL,
+    fallback: recipients.fallback, origin: process.env.PUBLIC_URL, artifacts,
   })
 }
 

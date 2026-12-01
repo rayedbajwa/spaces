@@ -18,6 +18,33 @@ import { jobLooksStuck } from '../lib/job-stuck'
 import { LoadingBlock, SkeletonRows, SkeletonTiles, Spinner } from './loading'
 import { renderMarkdown } from './markdown'
 import { IntentViewer } from './intent-viewer'
+
+/** 015: a compact board panel — the signed-in user's hand-offs and unowned artifacts. */
+function ArtifactHandoffPanel({ namespace }: { namespace: string }) {
+  const [queue, setQueue] = useState<Array<{ handoffId: string; stage: string; artifactPath: string; artifactLabel: string | null; state: string }>>([])
+  const [repair, setRepair] = useState<Array<{ artifactPath: string; label: string; stage: string }>>([])
+  useEffect(() => {
+    let cancelled = false
+    Promise.all([
+      getJson<{ items: Array<{ handoffId: string; stage: string; artifactPath: string; artifactLabel: string | null; state: string }> }>(`/api/projects/${namespace}/artifacts/handoffs`).catch(() => ({ items: [] })),
+      getJson<{ items: Array<{ artifactPath: string; label: string; stage: string }> }>(`/api/projects/${namespace}/artifacts/repair-needed`).catch(() => ({ items: [] })),
+    ]).then(([q, r]) => { if (!cancelled) { setQueue(q.items); setRepair(r.items) } })
+    return () => { cancelled = true }
+  }, [namespace])
+  if (queue.length === 0 && repair.length === 0) return null
+  return (
+    <details className="artifact-attention">
+      <summary>
+        {repair.length > 0 && <span className="chip attention">needs an owner: {repair.length}</span>}
+        {queue.length > 0 && <span className="chip attention">hand-offs: {queue.length}</span>}
+      </summary>
+      <div className="artifact-attention-list">
+        {repair.length > 0 && (<><strong>Needs an owner</strong><ul>{repair.map((r) => <li key={r.artifactPath}>{r.label} <span className="text-subtle">{r.stage}</span></li>)}</ul></>)}
+        {queue.length > 0 && (<><strong>Your hand-offs</strong><ul>{queue.map((h) => <li key={h.handoffId}>{h.artifactLabel ?? h.artifactPath} <span className="text-subtle">{h.stage}</span></li>)}</ul></>)}
+      </div>
+    </details>
+  )
+}
 import { LogText } from './log-text'
 import { RunErrorDetail, runErrorLine, runErrorMarkdown } from './provider-error-view'
 import { composeChoiceAnswer, composeRecommendationList, parseAgentQuestion, parseRecommendations } from './agent-choices'
@@ -515,6 +542,8 @@ function App() {
   const [projectFeatures, setProjectFeatures] = useState<FeatureSummary[]>([])
   // The intent open in the viewer (its documents and history), by directory id.
   const [viewingIntent, setViewingIntent] = useState<string | null>(null)
+  // The hand-off a deep link (`/spaces/:code/intents/:id?handoff=…`) opened the viewer for.
+  const [viewingHandoff, setViewingHandoff] = useState<string | null>(null)
   // Themed modal for stage-input prompts (feature/constitution/checklistDomain).
   // Set to a request object with a resolver Promise; the modal renders and
   // calls resolve(value|null) on submit/cancel. Replaces window.prompt().
@@ -2246,9 +2275,15 @@ function App() {
       const teamMatch = /^\/teams\/([^/]+)/.exec(window.location.pathname)
       if (teamMatch) { setTeamPageSlug(decodeURIComponent(teamMatch[1]!)); setIsProjectModalOpen(false); return }
       setTeamPageSlug(null)
+      const intentMatch = /^\/spaces\/([^/]+)\/intents\/([^/]+)/.exec(window.location.pathname)
+      const focusedHandoff = new URLSearchParams(window.location.search).get('handoff')
       const match = /^\/spaces\/([^/]+)/.exec(window.location.pathname)
-      if (match) void openProjectByCode(decodeURIComponent(match[1]!), true)
-      else { setIsProjectModalOpen(false); document.title = 'Spaces'; void refreshMe() }
+      if (match) {
+        void openProjectByCode(decodeURIComponent(match[1]!), true)
+        // A hand-off's action link opens the intent viewer focused on the
+        // artifact, not just the project page (FR-005, TC-VIS-009).
+        if (intentMatch) { setViewingIntent(decodeURIComponent(intentMatch[2]!)); setViewingHandoff(focusedHandoff) }
+      } else { setIsProjectModalOpen(false); document.title = 'Spaces'; void refreshMe() }
     }
     fromPath()
     window.addEventListener('popstate', fromPath)
@@ -2624,6 +2659,7 @@ function App() {
                     <PullRequestLinks pullRequests={projectPullRequests ?? selectedCardFresh.pullRequests} />
                     <button className="chip chip-button new-feature" disabled={busy || runInFlight} onClick={() => void startNewFeature()} title="Start the project's next intent: pulls the latest code, refreshes memory and context, then writes a new spec" type="button">＋ New intent</button>
                     {projectDetail && <span className="chip"><strong>{projectDetail.repos.filter((r) => r.label !== 'governance').length}</strong> repositor{projectDetail.repos.filter((r) => r.label !== 'governance').length === 1 ? 'y' : 'ies'}</span>}
+                    <ArtifactHandoffPanel namespace={selectedCardFresh.projectNamespace} />
                     {selectedCardFresh.automationState && selectedCardFresh.automationState.state !== 'idle' && selectedCardFresh.automationState.state !== 'completed' && (
                       <button className={`chip attention chip-button`} onClick={() => setActiveProjectTab('assistant')} type="button">{selectedCardFresh.automationState.state.replace('_', ' ')} →</button>
                     )}
@@ -3836,7 +3872,7 @@ function App() {
       )}
 
       {viewingIntent && selectedProjectNamespace && (
-        <IntentViewer projectNamespace={selectedProjectNamespace} intentId={viewingIntent} onClose={() => setViewingIntent(null)} />
+        <IntentViewer projectNamespace={selectedProjectNamespace} intentId={viewingIntent} focusHandoff={viewingHandoff} onClose={() => { setViewingIntent(null); setViewingHandoff(null) }} />
       )}
 
       {stageInputPrompt && (
