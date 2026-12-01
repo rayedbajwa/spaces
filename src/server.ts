@@ -24,7 +24,7 @@ import { consumeManifestState, convertGitHubAppManifest, githubAppManifestPage }
 import { withExpiry } from './lib/integration-token'
 import { configuredProvidersFor, deleteProviderKey, importProviderKeysFromEnv, isProviderId, listenProviderKeys, listProviderKeys, reverifyProviderKey, saveProviderKey, scrubProviderKeysFromEnv } from './lib/provider-keys'
 import { createOrganization, getDefaultOrgId, getOrganization, listOrganizations, orgIdForProject, orgIdForProjectSlug } from './lib/orgs'
-import { disconnectAppIntegration, getAppIntegration, getAppIntegrationCredentials, listAppIntegrations, upsertAppIntegration, type AppIntegrationKind } from './lib/app-integrations'
+import { disconnectAppIntegration, forgetAppIntegrationConfig, getAppIntegration, getAppIntegrationCredentials, listAppIntegrations, upsertAppIntegration, type AppIntegrationKind } from './lib/app-integrations'
 import { verifyRailwayCredential, type RailwayTokenType } from './lib/railway'
 import { DeploymentTargetError, getDeploymentSuggestion, getDeploymentTarget, getProjectDeployment, getProjectDeployments, linkDeploymentTarget, listAccessibleTargets, refreshDeploymentStatus, releaseAuthorityFor, setMergeOnlyDelivery, unlinkDeploymentTarget, type ProjectDeploymentView } from './lib/deployment'
 import { releaseAtDeliverGate } from './lib/release-gate'
@@ -2846,6 +2846,8 @@ async function route(req: Request): Promise<Response> {
           }
         }
         await upsertAppIntegration({ orgId: callbackOrg, kind, status: kind === 'railway' ? railwayOauthStatus : 'connected', displayName, config, credentials })
+        // A reconnect may pick another Atlassian site: look the site up again on next use.
+        if (kind === 'jira' || kind === 'confluence') await forgetAppIntegrationConfig(callbackOrg, kind, ['cloudId', 'siteUrl'])
       }
       // GitHub connected → index every visible repository (name, language,
       // topics, README use case) so plans can name repos without upfront selection.
