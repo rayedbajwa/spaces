@@ -85,6 +85,22 @@ requests and across restarts of the same artifact.
 | `PUT /api/projects/:id/responsibilities/:responsibilityId/assignments` | Replace ordered assignees with `{ userIds: string[] }`; owning-team owners/admins only; rejects invalid members and empty Owner assignments |
 | `POST /api/projects/:id/responsibilities/migrate` | Idempotently seed/repair standard responsibilities; owning-team owners/admins only |
 
+## Artifact ownership and hand-offs
+
+Every artifact a stage produces gets one named owner (the stage's mapped responsibility assignee, the project Owners as a flagged fallback, or an explicit `repair_needed` flag) and one hand-off per version. Gated stages reuse the owner approval link so the gate decision **is** the hand-off decision; ungated stages use the routes below. Ownership never grants access — owners must be active members of the owning team.
+
+| Method & path | Purpose |
+|---|---|
+| `GET /api/projects/:slug/features/:intentId` | Intent detail; each document carries `ownership` (`{ state, source, responsibilityKey, owner, needsRepair }`) and its `handoffs` with the current decision |
+| `GET /api/runs/:runId` | Run snapshot; adds `artifactHandoffs` (owner, role, state, gate id) and `artifactsNeedingOwner` |
+| `GET /api/projects/:slug/artifacts/handoffs` | The signed-in user's actionable (pending) hand-offs, one item per artifact |
+| `POST /api/projects/:slug/artifacts/:intentId/handoffs/:handoffId/decision` | `{ outcome: 'approve' \| 'approve_with_notes' \| 'request_changes', feedback? }`; `feedback` required for the latter two (≤4,000 chars). `409 already_decided`/`not_actionable`/`use_gate`, `403` for a non-owner |
+| `GET /api/projects/:slug/artifacts/handoffs/:handoffId` | The hand-off and its ordered audit history |
+| `POST /api/projects/:slug/artifacts/:intentId/owner` | Reassign an artifact's owner `{ path, userId, reason? }`; team owners/admins only, eligibility-checked and audited |
+| `GET /api/projects/:slug/artifacts/repair-needed` | Artifacts with no resolved owner (including documents recorded before this feature), oldest first |
+
+A review gate answered in the app (`POST /api/runs/:id/answer`) records the same canonical `approval_decisions` row as a link or Slack answer and projects it onto the stage's hand-offs.
+
 ## Repositories
 
 | Method & path | Purpose |

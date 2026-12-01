@@ -542,6 +542,8 @@ function App() {
   const [projectFeatures, setProjectFeatures] = useState<FeatureSummary[]>([])
   // The intent open in the viewer (its documents and history), by directory id.
   const [viewingIntent, setViewingIntent] = useState<string | null>(null)
+  // The hand-off a deep link (`/spaces/:code/intents/:id?handoff=…`) opened the viewer for.
+  const [viewingHandoff, setViewingHandoff] = useState<string | null>(null)
   // Themed modal for stage-input prompts (feature/constitution/checklistDomain).
   // Set to a request object with a resolver Promise; the modal renders and
   // calls resolve(value|null) on submit/cancel. Replaces window.prompt().
@@ -2273,9 +2275,15 @@ function App() {
       const teamMatch = /^\/teams\/([^/]+)/.exec(window.location.pathname)
       if (teamMatch) { setTeamPageSlug(decodeURIComponent(teamMatch[1]!)); setIsProjectModalOpen(false); return }
       setTeamPageSlug(null)
+      const intentMatch = /^\/spaces\/([^/]+)\/intents\/([^/]+)/.exec(window.location.pathname)
+      const focusedHandoff = new URLSearchParams(window.location.search).get('handoff')
       const match = /^\/spaces\/([^/]+)/.exec(window.location.pathname)
-      if (match) void openProjectByCode(decodeURIComponent(match[1]!), true)
-      else { setIsProjectModalOpen(false); document.title = 'Spaces'; void refreshMe() }
+      if (match) {
+        void openProjectByCode(decodeURIComponent(match[1]!), true)
+        // A hand-off's action link opens the intent viewer focused on the
+        // artifact, not just the project page (FR-005, TC-VIS-009).
+        if (intentMatch) { setViewingIntent(decodeURIComponent(intentMatch[2]!)); setViewingHandoff(focusedHandoff) }
+      } else { setIsProjectModalOpen(false); document.title = 'Spaces'; void refreshMe() }
     }
     fromPath()
     window.addEventListener('popstate', fromPath)
@@ -3864,7 +3872,7 @@ function App() {
       )}
 
       {viewingIntent && selectedProjectNamespace && (
-        <IntentViewer projectNamespace={selectedProjectNamespace} intentId={viewingIntent} onClose={() => setViewingIntent(null)} />
+        <IntentViewer projectNamespace={selectedProjectNamespace} intentId={viewingIntent} focusHandoff={viewingHandoff} onClose={() => { setViewingIntent(null); setViewingHandoff(null) }} />
       )}
 
       {stageInputPrompt && (

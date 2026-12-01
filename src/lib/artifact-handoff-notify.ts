@@ -54,16 +54,17 @@ async function recordDelivery(input: {
   `.catch(() => undefined as never)
 }
 
-/** A hand-off plus the intent it belongs to, resolved for the action link. */
-async function contextFor(handoff: ArtifactHandoffRow): Promise<{ intentId: string | null; orgId: string; email: string | null; roleKey: string | null }> {
+/** A hand-off plus the intent directory it belongs to, resolved for the action link. */
+async function contextFor(handoff: ArtifactHandoffRow): Promise<{ intentDirId: string | null; orgId: string; email: string | null; roleKey: string | null }> {
   const db = getDb()
-  const [ownership] = await db<Array<{ intentId: string | null }>>`
-    SELECT o.intent_id AS "intentId" FROM artifact_ownership o WHERE o.ownership_id = ${handoff.ownershipId}`
+  const [ownership] = await db<Array<{ dirId: string | null }>>`
+    SELECT i.dir_id AS "dirId" FROM artifact_ownership o JOIN intents i ON i.intent_id = o.intent_id
+     WHERE o.ownership_id = ${handoff.ownershipId}`
   const orgId = await orgIdForProject(handoff.projectId)
   const [user] = handoff.ownerUserId
     ? await db<Array<{ email: string }>>`SELECT email FROM users WHERE user_id = ${handoff.ownerUserId}`
     : []
-  return { intentId: ownership?.intentId ?? null, orgId, email: user?.email ?? null, roleKey: handoff.responsibilityKey }
+  return { intentDirId: ownership?.dirId ?? null, orgId, email: user?.email ?? null, roleKey: handoff.responsibilityKey }
 }
 
 /**
@@ -89,8 +90,18 @@ async function deliverOne(handoff: ArtifactHandoffRow, target: HandoffNotifyTarg
     notifyLog.warn('hand-off has no reachable owner; left actionable', { handoffId: handoff.handoffId })
     return { handoffId: handoff.handoffId, channel: null, outcome: 'undeliverable' }
   }
+  // One delivery per hand-off: a re-run, resume or reassignment must not send a
+  // second message (TC-NOT-001, notification contract).
+  const [prior] = await getDb()<Array<{ channel: 'slack' | 'email' }>>`
+    SELECT channel FROM artifact_handoff_deliveries
+     WHERE handoff_id = ${handoff.handoffId} AND outcome = 'delivered'
+     ORDER BY attempted_at DESC LIMIT 1`
+  if (prior) {
+    notifyLog.info('hand-off already delivered; skipping a duplicate', { handoffId: handoff.handoffId, channel: prior.channel })
+    return { handoffId: handoff.handoffId, channel: prior.channel, outcome: 'delivered' }
+  }
   const policy = await loadGuardPolicy(context.orgId).catch(() => undefined)
-  const link = handoffLinkUrl({ namespace: target.project.slug, intentId: context.intentId, handoffId: handoff.handoffId, origin: target.origin })
+  const link = handoffLinkUrl({ namespace: target.project.slug, intentId: context.intentDirId, handoffId: handoff.handoffId, origin: target.origin })
   const label = `${target.project.code ? `${target.project.code} · ` : ''}${target.project.name}`
   const role = handoff.fallback ? `${handoff.responsibilityKey ?? 'Owner'} (Owner fallback)` : (handoff.responsibilityKey ?? 'Owner')
   const summary = target.summary ?? handoff.summary
@@ -109,7 +120,7 @@ async function deliverOne(handoff: ArtifactHandoffRow, target: HandoffNotifyTarg
   const slack = await postDirectMessage({ orgId: context.orgId, email: context.email, text: `Hand-off: ${label} · ${handoff.stage}`, blocks: [{ type: 'section', text: { type: 'mrkdwn', text: slackText(masked) } }] })
   if (slack.ok) {
     await recordDelivery({ handoffId: handoff.handoffId, channel: 'slack', outcome: 'delivered', recipientUserId: handoff.ownerUserId })
-    await writeNotifiedEvent(handoff, context.orgId)
+    await writeNotifiedEvent(handoff)
     notifyLog.info('hand-off delivered by Slack DM', { handoffId: handoff.handoffId, stage: handoff.stage })
     return { handoffId: handoff.handoffId, channel: 'slack', outcome: 'delivered' }
   }
@@ -121,7 +132,7 @@ async function deliverOne(handoff: ArtifactHandoffRow, target: HandoffNotifyTarg
     const sent = await sendEmail({ orgId: context.orgId, to: context.email, subject: `Hand-off: ${target.project.name} · ${handoff.stage}`, text: masked, html: `<p>${slackText(masked).replace(/\n/g, '<br>')}</p>` })
     if (sent.ok) {
       await recordDelivery({ handoffId: handoff.handoffId, channel: 'email', outcome: 'delivered', recipientUserId: handoff.ownerUserId })
-      await writeNotifiedEvent(handoff, context.orgId)
+      await writeNotifiedEvent(handoff)
       notifyLog.info('hand-off delivered by email', { handoffId: handoff.handoffId, from, stage: handoff.stage })
       return { handoffId: handoff.handoffId, channel: 'email', outcome: 'delivered' }
     }
@@ -133,8 +144,7 @@ async function deliverOne(handoff: ArtifactHandoffRow, target: HandoffNotifyTarg
   return { handoffId: handoff.handoffId, channel: null, outcome: 'undeliverable' }
 }
 
-async function writeNotifiedEvent(handoff: ArtifactHandoffRow, orgId: string): Promise<void> {
-  void orgId
+async function writeNotifiedEvent(handoff: ArtifactHandoffRow): Promise<void> {
   await getDb()`
     INSERT INTO artifact_handoff_events (event_id, project_id, ownership_id, handoff_id, actor_label, action, before_json, after_json)
     VALUES (gen_random_uuid(), ${handoff.projectId}, ${handoff.ownershipId}, ${handoff.handoffId}, 'system', 'notified', '{}'::jsonb, '{}'::jsonb)

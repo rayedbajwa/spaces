@@ -105,4 +105,19 @@ describe('artifact hand-off viewer (Playwright)', () => {
       await page.close()
     }
   })
+
+  test('TC-VIS-009: a hand-off action link opens the focused intent viewer', async () => {
+    const page = await context.newPage()
+    try {
+      const [handoff] = await getDb()<Array<{ handoffId: string }>>`
+        SELECT handoff_id AS "handoffId" FROM artifact_handoffs WHERE run_id = ${fx.runId} ORDER BY created_at LIMIT 1`
+      const url = `${server.baseUrl}/spaces/${encodeURIComponent(fx.projectCode ?? fx.projectSlug)}/intents/${encodeURIComponent(fx.dirId)}?handoff=${encodeURIComponent(handoff!.handoffId)}`
+      await page.goto(url, { waitUntil: 'domcontentloaded' })
+      await page.waitForFunction(() => !!document.querySelector('.intent-viewer'), null, { timeout: 60_000 })
+      await page.waitForFunction(() => !!document.querySelector('.owner-badge'), null, { timeout: 60_000 })
+      expect(await page.locator('.owner-badge').first().isVisible()).toBe(true)
+    } finally {
+      await page.close()
+    }
+  })
 })

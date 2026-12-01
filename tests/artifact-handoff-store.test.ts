@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { randomUUID } from 'node:crypto'
 import { applySchema, getDb } from '../src/lib/db'
 import {
+  backfillRepairNeededOwnership,
   closeHandoffsForRun, decideHandoff, getHandoff, getHandoffHistory, listArtifactHandoffsForRun,
   listArtifactOwnership, listIntentHandoffs, listOwnerQueue, listRepairNeededArtifacts,
-  reassignArtifactOwner, recordStageHandoffs, reResolveHandoffsForOwner,
+  reassignArtifactOwner, recordStageHandoffs, reResolveHandoffsForOwner, reResolveHandoffsForProject,
 } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
 import { createHandoffFixture, type HandoffFixture } from './helpers/handoff-fixture'
@@ -32,6 +34,14 @@ describe('migration and schema', () => {
     expect(rows.map((r) => r.tableName)).toEqual([
       'artifact_handoff_decisions', 'artifact_handoff_deliveries', 'artifact_handoff_events', 'artifact_handoffs', 'artifact_ownership',
     ])
+  })
+
+  test('TC-MIG-002: re-applying the schema does not alter an existing table', async () => {
+    const columns = async () => (await getDb()<Array<{ columnName: string }>>`
+      SELECT column_name AS "columnName" FROM information_schema.columns WHERE table_name = 'intents' ORDER BY column_name`).map((r) => r.columnName)
+    const before = await columns()
+    await applySchema()
+    expect(await columns()).toEqual(before)
   })
 })
 
@@ -185,5 +195,48 @@ describe('reassignment and re-resolution', () => {
     const ownership = (await listArtifactOwnership(fx.projectId, fx.intentId))[0]!
     expect(ownership.ownerUserId).not.toBe(fx.users.productOwner)
     expect(ownership.ownerUserId).toBe(fx.users.owner)
+  })
+})
+
+describe('code-review regressions', () => {
+  test('M3: re-recording the same version keeps a reassigned owner', async () => {
+    await fx.assign('product-owner', [fx.users.productOwner])
+    await record([spec('v1')])
+    const [ownership] = await listArtifactOwnership(fx.projectId, fx.intentId)
+    await reassignArtifactOwner({ projectId: fx.projectId, ownershipId: ownership!.ownershipId, newOwnerUserId: fx.users.leadEngineer, actorUserId: fx.users.owner })
+    // A re-run of the same stage/version must not revert the reassignment.
+    await record([spec('v1')])
+    const after = (await listArtifactOwnership(fx.projectId, fx.intentId))[0]!
+    expect(after.ownerUserId).toBe(fx.users.leadEngineer)
+    const pending = (await listIntentHandoffs(fx.projectId, fx.intentId)).filter((h) => h.state === 'pending')
+    expect(pending.every((h) => h.ownerUserId === fx.users.leadEngineer)).toBe(true)
+  })
+
+  test('TC-MIG-003: a document with no ownership row is surfaced as repair_needed', async () => {
+    await fx.addDocument('plan.md', '# Plan')
+    expect((await listRepairNeededArtifacts(fx.projectId)).some((o) => o.artifactPath === 'plan.md')).toBe(false)
+    expect(await backfillRepairNeededOwnership(fx.projectId, fx.intentId)).toBeGreaterThanOrEqual(1)
+    const row = (await listRepairNeededArtifacts(fx.projectId)).find((o) => o.artifactPath === 'plan.md')
+    expect(row?.state).toBe('repair_needed')
+    expect(row?.ownerUserId).toBeNull()
+    expect(await backfillRepairNeededOwnership(fx.projectId, fx.intentId)).toBe(0)
+  })
+
+  test('TC-SEC-002: a project moved to another team re-resolves ineligible hand-offs', async () => {
+    await fx.assign('product-owner', [fx.users.productOwner])
+    await record([spec('v1')])
+    const newTeam = randomUUID()
+    await getDb()`INSERT INTO teams (team_id, org_id, name, slug, created_by) VALUES (${newTeam}, ${fx.orgId}, 'Moved team', ${`moved-${newTeam}`}, ${fx.users.owner})`
+    await getDb()`INSERT INTO team_members (team_id, user_id, role) VALUES (${newTeam}, ${fx.users.owner}, 'owner')`
+    try {
+      await getDb()`UPDATE projects SET team_id = ${newTeam} WHERE project_id = ${fx.projectId}`
+      expect(await reResolveHandoffsForProject(fx.projectId)).toBeGreaterThanOrEqual(1)
+      const ownership = (await listArtifactOwnership(fx.projectId, fx.intentId))[0]!
+      expect(ownership.ownerUserId).not.toBe(fx.users.productOwner)
+      expect(ownership.ownerUserId).toBe(fx.users.owner)
+    } finally {
+      await getDb()`DELETE FROM team_members WHERE team_id = ${newTeam}`
+      await getDb()`DELETE FROM teams WHERE team_id = ${newTeam}`
+    }
   })
 })

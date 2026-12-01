@@ -94,12 +94,16 @@ import { findOpenPullRequests, type OpenPullRequestLink } from './lib/delivery'
 import { featureTitle, listFeatures, retitleSpec } from './lib/features'
 import { IntentActionRefused, changeIntentDocuments, getIntentDetail, currentIntentDirId, ensureIntentsSynced, getIntentDocument, hasIntentRecords, isIntentDeleted, listDocumentIndex, listIntentSummaries, listIntents, markIntentDeleted, projectActiveIntent, readIntentDocument, setActiveIntent } from './lib/intent-store'
 import {
+  backfillRepairNeededOwnership,
   decideHandoff, emitHandoffFeedback, getHandoff, getHandoffHistory, listArtifactHandoffsForRun,
   listArtifactOwnership, listDecisionsForHandoffs, listIntentHandoffs, listOwnerQueue,
   listRepairNeededArtifacts, reassignArtifactOwner,
 } from './lib/artifact-handoff-store'
 import { notifyHandoffDecision } from './lib/artifact-handoff-notify'
 import { artifactStageFor } from './lib/artifact-ownership'
+
+/** A route parameter that must be a UUID before it reaches a `uuid` column. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 import { activeFeatureId, featureDirNames, isFeatureId, removeFeatureDir } from './lib/active-feature'
 import { featureDescriptionProblem } from './lib/feature-description'
 import { normalizeScope, parseScope, setScopeInSpec } from './lib/intent-scope'
@@ -1773,6 +1777,9 @@ async function route(req: Request): Promise<Response> {
     if (projectMeta) await ensureIntentsSynced(project.projectId, projectMeta.path).catch(() => undefined)
     const detail = await getIntentDetail(project.projectId, featureId)
     if (!detail) return sendJson(404, { error: `Intent ${featureId} does not exist.` })
+    // Documents recorded before this feature (or whose ownership write failed)
+    // are surfaced as repair_needed rather than silently unowned (FR-001/FR-011, SC-009).
+    await backfillRepairNeededOwnership(project.projectId, detail.intent.intentId).catch(() => 0)
     const [ownershipRows, handoffRows] = await Promise.all([
       listArtifactOwnership(project.projectId, detail.intent.intentId),
       listIntentHandoffs(project.projectId, detail.intent.intentId),
@@ -1835,6 +1842,7 @@ async function route(req: Request): Promise<Response> {
     const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
     if (!project) return sendJson(404, { error: 'Project not found.' })
     const denied = requireProjectRole(project, 'viewer', 'Only team members can view this project\'s artifacts.'); if (denied) return denied
+    await backfillRepairNeededOwnership(project.projectId).catch(() => 0)
     const rows = await listRepairNeededArtifacts(project.projectId)
     return sendJson(200, { items: rows.map((o) => ({
       artifactPath: o.artifactPath, label: o.artifactLabel ?? o.artifactPath,
@@ -1853,6 +1861,7 @@ async function route(req: Request): Promise<Response> {
     if (!auth) return sendJson(403, { error: 'not_authorized' })
     const body = await readJson<{ path?: string; userId?: string; reason?: string }>(req)
     if (!body.path?.trim() || !body.userId?.trim()) return sendJson(400, { error: 'A path and userId are required.' })
+    if (!UUID_RE.test(body.userId)) return sendJson(400, { error: 'ineligible_owner' })
     const [intentRow] = await getDb()<Array<{ intentId: string }>>`
       SELECT intent_id AS "intentId" FROM intents WHERE project_id = ${project.projectId} AND dir_id = ${intentId} AND deleted_at IS NULL`
     if (!intentRow) return sendJson(404, { error: 'Artifact not found.' })
@@ -1868,6 +1877,7 @@ async function route(req: Request): Promise<Response> {
     const parts = url.pathname.split('/').filter(Boolean)
     const projectNamespace = parts[2]!
     const handoffId = decodeURIComponent(parts[4]!)
+    if (!UUID_RE.test(handoffId)) return sendJson(404, { error: 'Hand-off not found.' })
     const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
     if (!project) return sendJson(404, { error: 'Project not found.' })
     const denied = requireProjectRole(project, 'viewer', 'Only team members can view this hand-off.'); if (denied) return denied
@@ -1882,6 +1892,7 @@ async function route(req: Request): Promise<Response> {
     const projectNamespace = parts[2]!
     const intentId = decodeURIComponent(parts[4]!)
     const handoffId = decodeURIComponent(parts[6]!)
+    if (!UUID_RE.test(handoffId)) return sendJson(404, { error: 'not_found' })
     const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
     if (!project) return sendJson(404, { error: 'Project not found.' })
     const denied = requireProjectRole(project, 'member', 'Only team members can decide a hand-off.'); if (denied) return denied
@@ -3545,7 +3556,31 @@ async function route(req: Request): Promise<Response> {
         }
       }
     }
-    const answered = await answerPausedRun({ runId, projectId: row.projectId, answer, answeredBy: auth?.user.email ?? null })
+    // A review gate answered in the app is a real decision: record the
+    // canonical `approval_decisions` row (via answerPausedRun) so the gate
+    // decision is projected onto the stage's hand-offs, exactly as link and
+    // Slack answers are (FR-017, TC-GAT-001). A clarification is not an
+    // approval, so it keeps the plain answer path.
+    const [openGateRow] = row.pauseKind === 'review'
+      ? await getDb()<Array<{ gateId: string }>>`
+          SELECT gate_id AS "gateId" FROM pipeline_gates WHERE run_id = ${runId} AND status = 'open' ORDER BY opened_at DESC LIMIT 1`
+      : []
+    const parsedAnswer = row.pauseKind === 'review' ? parseApprovalAnswer(answer) : undefined
+    const decision = parsedAnswer && auth?.user.userId && openGateRow
+      ? {
+          requestId: null as string | null,
+          linkId: null as string | null,
+          gateId: openGateRow.gateId,
+          outcome: parsedAnswer.approved
+            ? ((parsedAnswer.note?.trim() ? 'approve_with_notes' : 'approve') as 'approve' | 'approve_with_notes')
+            : ('request_changes' as const),
+          feedback: parsedAnswer.note?.trim() || (parsedAnswer.approved ? null : answer.trim() || null),
+          summaryShown: null,
+          decidedBy: auth.user.userId,
+          via: 'app' as const,
+        }
+      : undefined
+    const answered = await answerPausedRun({ runId, projectId: row.projectId, answer, answeredBy: auth?.user.email ?? null, decision })
     if (!answered.ok) {
       return sendJson(409, { error: answered.reason === 'archived' ? 'This project is archived. Unarchive it before continuing the run.' : 'Run is not waiting for input.' })
     }

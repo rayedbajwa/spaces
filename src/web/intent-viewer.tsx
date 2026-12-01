@@ -201,14 +201,15 @@ function HandoffCard({ handoff, projectNamespace, intentId, onReload }: { handof
   )
 }
 
-export function IntentViewer({ projectNamespace, intentId, onClose }: { projectNamespace: string; intentId: string; onClose: () => void }) {
+export function IntentViewer({ projectNamespace, intentId, onClose, focusHandoff }: { projectNamespace: string; intentId: string; onClose: () => void; focusHandoff?: string | null }) {
   const [detail, setDetail] = useState<IntentDetail | null>(null)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<string>('spec.md')
   const [content, setContent] = useState<{ path: string; text: string } | null>(null)
   const [contentError, setContentError] = useState('')
   const [reloadKey, setReloadKey] = useState(0)
-  const focusedHandoff = useMemo(() => new URLSearchParams(window.location.search).get('handoff'), [])
+  const urlHandoff = useMemo(() => new URLSearchParams(window.location.search).get('handoff'), [])
+  const focusedHandoff = focusHandoff ?? urlHandoff
 
   useEffect(() => {
     let cancelled = false

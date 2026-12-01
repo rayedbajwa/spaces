@@ -194,4 +194,28 @@ describe('artifact ownership API', () => {
     const res = await get(`/api/projects/${fx.projectA.slug}/features/${fx.dirId}`, await fx.cookieFor(fx.users.outsider, ''))
     expect([403, 404]).toContain(res.status)
   })
+
+  test('TC-GAT-001: an in-app review answer projects the decision onto the hand-offs', async () => {
+    const sql = getDb()
+    const gateId = await openGate({ runId: fx.runId, stepIndex: 0, kind: 'review', prompt: 'review' })
+    await recordStageHandoffs({
+      runId: fx.runId, projectId: fx.projectA.projectId, stage: 'review', stepId: 'r-app', feature: fx.dirId,
+      artifacts: [{ kind: 'document', path: 'code-review.md', version: 'app-v1', label: 'Code review' }], gateId,
+      owner: await resolveArtifactOwner(fx.projectA.projectId, 'review'),
+    })
+    await attachGateToStageHandoffs(fx.runId, 'review', gateId)
+    await sql`UPDATE pipeline_runs SET status = 'paused', pause_kind = 'review', current_stage = 'review', owning_worker_id = NULL WHERE run_id = ${fx.runId}`
+    const [row] = await sql<Array<{ handoffId: string }>>`SELECT handoff_id AS "handoffId" FROM artifact_handoffs WHERE gate_id = ${gateId} LIMIT 1`
+    const res = await post(`/api/runs/${fx.runId}/answer`, await fx.cookieFor(fx.users.owner, ''), { answer: 'approve' })
+    expect(res.status).toBe(202)
+    const [handoff] = await sql<Array<{ state: string }>>`SELECT state FROM artifact_handoffs WHERE handoff_id = ${row!.handoffId}`
+    expect(handoff!.state).toBe('decided')
+    const [decision] = await sql<Array<{ approvalDecisionId: string | null }>>`SELECT approval_decision_id AS "approvalDecisionId" FROM artifact_handoff_decisions WHERE handoff_id = ${row!.handoffId}`
+    expect(decision?.approvalDecisionId).not.toBeNull()
+  })
+
+  test('N1: a malformed hand-off id is a 404, not a 500', async () => {
+    const res = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/handoffs/not-a-uuid/decision`, await fx.cookieFor(fx.users.productOwner, ''), { outcome: 'approve', feedback: '' })
+    expect(res.status).toBe(404)
+  })
 })

@@ -274,7 +274,7 @@ export async function answerPausedRun(input: {
     summaryShown: string | null
     decidedBy: string
     /** Which surface recorded the decision; the event payload records it. */
-    via?: 'link' | 'slack'
+    via?: 'link' | 'slack' | 'app'
   }
 }): Promise<{ ok: true; stage: StageName | null; pauseKind: 'review' | 'clarification' } | { ok: false; reason: 'not_waiting' | 'archived' }> {
   const sql = getDb()

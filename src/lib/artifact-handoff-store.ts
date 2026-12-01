@@ -249,21 +249,34 @@ async function upsertOwnership(tx: any, input: {
     VALUES
       (${randomUUID()}, ${input.projectId}, ${input.orgId}, ${input.intentId}, ${artifact.kind}, ${artifact.path},
        ${artifact.version}, ${artifact.label}, ${owner.ownerUserId}, ${owner.responsibilityId},
-       ${owner.repairNeeded ? owner.responsibilityKey : owner.responsibilityKey}, ${owner.repairNeeded ? null : owner.source},
+       ${owner.responsibilityKey}, ${owner.repairNeeded ? null : owner.source},
        ${state}, now(), now())
     ON CONFLICT (intent_id, artifact_kind, artifact_path) WHERE intent_id IS NOT NULL DO UPDATE
-      SET artifact_version = EXCLUDED.artifact_version, artifact_label = EXCLUDED.artifact_label,
-          owner_user_id = EXCLUDED.owner_user_id, responsibility_id = EXCLUDED.responsibility_id,
-          responsibility_key = EXCLUDED.responsibility_key, source = EXCLUDED.source,
-          state = EXCLUDED.state, resolved_at = now(), updated_at = now()
+      SET artifact_label = EXCLUDED.artifact_label,
+          -- The same version is the same artifact: keep an explicit owner (a
+          -- reassignment) rather than reverting it to the role assignee.
+          owner_user_id = CASE WHEN artifact_ownership.artifact_version = EXCLUDED.artifact_version
+            THEN artifact_ownership.owner_user_id ELSE EXCLUDED.owner_user_id END,
+          responsibility_id = CASE WHEN artifact_ownership.artifact_version = EXCLUDED.artifact_version
+            THEN artifact_ownership.responsibility_id ELSE EXCLUDED.responsibility_id END,
+          responsibility_key = CASE WHEN artifact_ownership.artifact_version = EXCLUDED.artifact_version
+            THEN artifact_ownership.responsibility_key ELSE EXCLUDED.responsibility_key END,
+          source = CASE WHEN artifact_ownership.artifact_version = EXCLUDED.artifact_version
+            THEN artifact_ownership.source ELSE EXCLUDED.source END,
+          state = CASE WHEN artifact_ownership.artifact_version = EXCLUDED.artifact_version
+            THEN artifact_ownership.state ELSE EXCLUDED.state END,
+          artifact_version = EXCLUDED.artifact_version,
+          resolved_at = CASE WHEN artifact_ownership.artifact_version = EXCLUDED.artifact_version
+            THEN artifact_ownership.resolved_at ELSE now() END,
+          updated_at = now()
     RETURNING ownership_id AS "ownershipId", project_id AS "projectId", org_id AS "orgId",
       intent_id AS "intentId", artifact_kind AS "artifactKind", artifact_path AS "artifactPath",
       artifact_version AS "artifactVersion", artifact_label AS "artifactLabel", owner_user_id AS "ownerUserId",
       responsibility_id AS "responsibilityId", responsibility_key AS "responsibilityKey", source, state,
       resolved_at AS "resolvedAt", created_at AS "createdAt", updated_at AS "updatedAt"`
   const created = !existing
-  const ownerChanged = Boolean(existing) && existing!.ownerUserId !== owner.ownerUserId
-  const action: HandoffAction = owner.repairNeeded ? 'repair-needed' : (owner.source === 'owner-fallback' ? 'owner-fallback' : 'resolved')
+  const ownerChanged = Boolean(existing) && existing!.ownerUserId !== row!.ownerUserId
+  const action: HandoffAction = row!.state === 'repair_needed' ? 'repair-needed' : (row!.source === 'owner-fallback' ? 'owner-fallback' : 'resolved')
   if (created || ownerChanged || (existing && existing!.artifactVersion !== artifact.version)) {
     await writeHandoffEvent(tx, {
       projectId: input.projectId,
@@ -271,7 +284,7 @@ async function upsertOwnership(tx: any, input: {
       actorLabel: input.actorLabel ?? 'agent',
       action,
       before: existing ? { ownerUserId: existing.ownerUserId, state: existing.state } : {},
-      after: { ownerUserId: owner.ownerUserId, state, source: owner.source, artifactPath: artifact.path, artifactVersion: artifact.version },
+      after: { ownerUserId: row!.ownerUserId, state: row!.state, source: row!.source, artifactPath: artifact.path, artifactVersion: artifact.version },
     })
   }
   return { row: row!, created, ownerChanged }
@@ -317,7 +330,7 @@ export async function recordStageHandoffs(input: {
           VALUES
             (${randomUUID()}, ${ownership.ownershipId}, ${input.projectId}, ${input.runId}, ${input.stepId}, ${input.stage},
              ${artifact.kind}, ${artifact.path}, ${artifact.version}, ${artifact.label}, ${personas.producerRole},
-             ${personas.receiverRole}, ${owner.ownerUserId}, ${owner.responsibilityKey}, ${owner.source === 'owner-fallback'},
+             ${personas.receiverRole}, ${ownership.ownerUserId}, ${ownership.responsibilityKey}, ${ownership.source === 'owner-fallback'},
              ${input.gateId ?? null}, ${input.summary ?? null}, 'pending', now())
           ON CONFLICT (ownership_id, artifact_version) DO NOTHING
           RETURNING handoff_id AS "handoffId", ownership_id AS "ownershipId", project_id AS "projectId",
@@ -327,7 +340,6 @@ export async function recordStageHandoffs(input: {
             responsibility_key AS "responsibilityKey", fallback, gate_id AS "gateId", summary, state,
             created_at AS "createdAt", decided_at AS "decidedAt"`
         let handoff = inserted
-        let newlyCreated = false
         if (!handoff) {
           const [current] = await tx<Array<ArtifactHandoffRow>>`
             SELECT ${tx.unsafe(HANDOFF_COLS)} FROM artifact_handoffs h LEFT JOIN users u ON u.user_id = h.owner_user_id
@@ -340,7 +352,6 @@ export async function recordStageHandoffs(input: {
             handoff = { ...handoff, gateId: input.gateId }
           }
         } else {
-          newlyCreated = true
           // A revised artifact supersedes the prior version's hand-off/decision.
           const superseded = await tx<Array<{ handoffId: string; approvalDecisionId: string | null }>>`
             UPDATE artifact_handoffs
@@ -367,7 +378,6 @@ export async function recordStageHandoffs(input: {
           artifactPath: artifact.path, artifactVersion: artifact.version, artifactLabel: artifact.label,
           state: handoff.state, ownerUserId: handoff.ownerUserId, fallback: handoff.fallback,
         })
-        void newlyCreated
       }
     })
     return records
@@ -412,6 +422,7 @@ export async function decideHandoff(input: {
        WHERE h.handoff_id = ${input.handoffId} FOR UPDATE OF h`
     if (!handoff) return { ok: false as const, reason: 'not_found' as const }
     if (handoff.gateId) return { ok: false as const, reason: 'use_gate' as const }
+    if (handoff.state === 'superseded' || handoff.state === 'closed') return { ok: false as const, reason: 'not_actionable' as const }
     const [existing] = await tx<Array<ArtifactHandoffDecisionRow>>`
       SELECT ${tx.unsafe(DECISION_COLS)} FROM artifact_handoff_decisions d LEFT JOIN users du ON du.user_id = d.decided_by
        WHERE d.handoff_id = ${input.handoffId}`
@@ -634,6 +645,39 @@ export async function listRepairNeededArtifacts(projectId: string): Promise<Arti
   return await getDb()<ArtifactOwnershipRow[]>`
     SELECT ${getDb().unsafe(OWNERSHIP_COLS)} FROM artifact_ownership o LEFT JOIN users u ON u.user_id = o.owner_user_id
      WHERE o.project_id = ${projectId} AND o.state = 'repair_needed' ORDER BY o.created_at ASC`
+}
+
+/**
+ * Record `repair_needed` ownership for intent documents that predate this
+ * feature (or whose ownership write failed), so no artifact is silently
+ * unowned (FR-001/FR-011, SC-009, data-model "Repair posture"). Idempotent;
+ * a document that already has an ownership row is left alone.
+ */
+export async function backfillRepairNeededOwnership(projectId: string, intentId?: string | null): Promise<number> {
+  const db = getDb()
+  const rows = await db<Array<{ intentId: string; path: string; sha256: string }>>`
+    SELECT d.intent_id AS "intentId", d.path, d.sha256
+      FROM intent_documents d JOIN intents i ON i.intent_id = d.intent_id
+     WHERE i.project_id = ${projectId} AND i.deleted_at IS NULL
+       AND (${intentId ?? null}::uuid IS NULL OR d.intent_id = ${intentId ?? null}::uuid)
+       AND NOT EXISTS (
+         SELECT 1 FROM artifact_ownership o
+          WHERE o.intent_id = d.intent_id AND o.artifact_kind = 'document' AND o.artifact_path = d.path
+       )`
+  if (rows.length === 0) return 0
+  const orgId = await orgIdForProject(projectId)
+  await db.begin(async (tx) => {
+    for (const row of rows) {
+      await tx`
+        INSERT INTO artifact_ownership
+          (ownership_id, project_id, org_id, intent_id, artifact_kind, artifact_path, artifact_version,
+           artifact_label, owner_user_id, responsibility_id, responsibility_key, source, state, resolved_at, updated_at)
+        VALUES (${randomUUID()}, ${projectId}, ${orgId}, ${row.intentId}, 'document', ${row.path}, ${row.sha256},
+                ${artifactLabelFor(row.path)}, NULL, NULL, NULL, NULL, 'repair_needed', now(), now())
+        ON CONFLICT (intent_id, artifact_kind, artifact_path) WHERE intent_id IS NOT NULL DO NOTHING`
+    }
+  })
+  return rows.length
 }
 
 /** The current ownership rows for one intent, keyed by artifact path. */
