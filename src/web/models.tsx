@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { LoadingBlock, SkeletonRows } from './loading'
 import { json } from './auth'
+import { OPENROUTER_ROUTING_SETTINGS } from '../lib/provider-error'
 
 /**
  * Organization → Models: automatic routing per provider, tuned by policy.
@@ -121,9 +122,10 @@ function ProviderKeysCard({ canEdit, onChanged }: { canEdit: boolean; onChanged:
 }
 
 /**
- * OpenRouter routes every request itself, so three tier cards would all read
- * "openrouter/auto". The choice that actually exists is automatic or naming
- * models yourself, so that is all this shows.
+ * OpenRouter routes every request itself: its Auto Router picks the model and
+ * the reasoning effort, within the allowed models and cost preference the
+ * workspace sets in OpenRouter (Settings → Routing). Spaces decides neither,
+ * so this points there; pinning a model per size stays possible.
  */
 function OpenRouterRouting({ routing, canEdit, busy, onSave }: {
   routing: Routing
@@ -155,7 +157,17 @@ function OpenRouterRouting({ routing, canEdit, busy, onSave }: {
         <button type="button" role="tab" aria-selected={manual} className={manual ? 'active' : ''} disabled={busy || !canEdit} onClick={() => void choose(true)}>Chosen by me</button>
       </div>
       {!manual ? (
-        <p className="panel-subtitle" style={{ marginTop: 10 }}>OpenRouter picks the model for every request from its own catalog, balancing price and availability. Nothing to tune.</p>
+        <div className="openrouter-setup">
+          <p className="panel-subtitle" style={{ marginTop: 10 }}>
+            OpenRouter’s Auto Router picks the model and reasoning effort for every request. Choose which models it may use and your cost preference in OpenRouter, not here.
+          </p>
+          <ol className="openrouter-steps">
+            <li>Open <strong>OpenRouter → Settings → Routing</strong>, section <strong>Auto Router</strong>.</li>
+            <li>Under allowed models, include models that support tool calling (agents need it), for example <code>anthropic/*</code> or <code>openai/*</code>. Leave it empty to allow every model.</li>
+            <li>Set the cost preference. It applies to every Spaces run.</li>
+          </ol>
+          <a className="secondary-button" href={OPENROUTER_ROUTING_SETTINGS} target="_blank" rel="noreferrer noopener">Open OpenRouter routing settings ↗</a>
+        </div>
       ) : (
         <>
           <p className="panel-subtitle" style={{ marginTop: 10 }}>Name the model for each size. Leave one empty to let OpenRouter pick it.</p>
@@ -224,7 +236,7 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
       <section className="card panel team-section">
         <div className="team-section-head">
           <h3>Model routing</h3>
-          <span className="panel-subtitle">{isOpenRouter ? 'OpenRouter routes every request itself. Let it choose, or name the models you want.' : 'No model is hard-coded. For the provider in use, Spaces scores the catalog by price, generation and size, and fills three tiers.'}</span>
+          <span className="panel-subtitle">{isOpenRouter ? 'OpenRouter decides the model and effort for every request, from your settings there. Spaces only sends the work.' : 'No model is hard-coded. For the provider in use, Spaces scores the catalog by price, generation and size, and fills three tiers.'}</span>
         </div>
         {error && <p className="error-text">{error}</p>}
         {notice && <p className="team-flash team-flash-ok">{notice}</p>}
@@ -262,9 +274,10 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
         <section className="card panel team-section">
           <div className="team-section-head">
             <h3>Policy</h3>
-            <span className="panel-subtitle">Applies to every team and project. Templates and projects never need to name a model.</span>
+            <span className="panel-subtitle">{isOpenRouter ? 'Which provider routes. With OpenRouter, model choice, effort and cost preference live in your OpenRouter settings.' : 'Applies to every team and project. Templates and projects never need to name a model.'}</span>
           </div>
           <div className="policy-grid">
+            {!isOpenRouter && (
             <div className="policy-field">
               <span className="stat-label">Preference</span>
               <div className="segmented" role="tablist">
@@ -274,6 +287,7 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
               </div>
               <span className="text-subtle">cost: cheapest viable everywhere · balanced: cheap small, mid medium, best large · quality: pushes every tier up</span>
             </div>
+            )}
             <div className="policy-field">
               <span className="stat-label">Provider order</span>
               <ol className="provider-order">
@@ -287,8 +301,9 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
                   </li>
                 ))}
               </ol>
-              <span className="text-subtle">The first provider with a key routes. OpenRouter, when first, routes every request itself.</span>
+              <span className="text-subtle">The first provider with a key routes. OpenRouter, when first, routes every request itself from your OpenRouter settings.</span>
             </div>
+            {!isOpenRouter && (
             <div className="policy-field">
               <span className="stat-label">Premium models</span>
               <label className="policy-toggle">
@@ -296,6 +311,7 @@ export function ModelsSection({ canEdit }: { canEdit: boolean }) {
                 Let the large tier use premium models (“pro” variants: slower and several times the price)
               </label>
             </div>
+            )}
           </div>
         </section>
       )}

@@ -4,6 +4,7 @@ import { humanizeProviderError } from './provider-error'
 import { initiativeIdFor, planRepoChanges, repoChangeInstructions, writeRepoChange, type RepoChangePlan } from './repo-change'
 import { RESEARCH_BRIEF_FILE, buildResearchPrompt } from './research-stage'
 import { PROVIDER_ENV_KEYS } from './default-model'
+import { letOpenRouterChooseEffort } from './openrouter-effort'
 import { mkdir, readFile } from 'node:fs/promises'
 import * as fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
@@ -295,6 +296,13 @@ export class AIDLCFlow {
   private guard?: AgentGuard
   private vaultWriter?: ReturnType<typeof createVaultWriter>
   private currentModelSpec?: string
+  /**
+   * The spec the session was asked for. It can differ from currentModelSpec,
+   * which is spelled from the resolved model: "openrouter/openrouter/auto"
+   * resolves to provider "openrouter", id "auto". Stage swaps compare both, so
+   * the same model is not reopened (losing the session) at every stage.
+   */
+  private currentRequestedModel?: string
   /** The shared context the open session's system prompt carries (see sessionContext()). */
   private sessionContextText?: string
   private stageIndex = 0
@@ -621,6 +629,7 @@ export class AIDLCFlow {
     installCommandTimeLimit(session)
     this.session = session
     this.currentModelSpec = modelSelection.model?.id ? `${modelSelection.model.provider}/${modelSelection.model.id}` : (overrideModel ?? this.options.model)
+    this.currentRequestedModel = overrideModel ?? this.options.model
   }
 
   private async maybeSwapSessionForStage(stage: StageName): Promise<void> {
@@ -629,7 +638,7 @@ export class AIDLCFlow {
       await this.ensureSession()
       return
     }
-    if (this.session && this.currentModelSpec === desired.model) {
+    if (this.session && (this.currentModelSpec === desired.model || this.currentRequestedModel === desired.model)) {
       return // already on the right model
     }
     if (this.session) {
@@ -1842,8 +1851,10 @@ export async function createConfiguredModelRuntime(orgId?: string): Promise<Mode
     const key = (stored as Record<string, string | undefined>)[provider]?.trim() || (orgId ? undefined : process.env[envKey]?.trim())
     if (key) await runtime.setRuntimeApiKey(provider, key)
   }
+  if (runtime.hasConfiguredAuth('openrouter')) letOpenRouterChooseEffort(runtime)
   return runtime
 }
+
 
 /** Organization for a runner: explicit, else the project's, else the default one. */
 async function resolveRunnerOrg(options: { orgId?: string; projectId?: string }): Promise<string> {

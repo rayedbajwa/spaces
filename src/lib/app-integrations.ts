@@ -83,6 +83,16 @@ export async function upsertAppIntegration(input: {
   return row
 }
 
+/** Drop cached config keys (e.g. a stale Atlassian cloudId) so the next use looks them up again. */
+export async function forgetAppIntegrationConfig(orgId: string, kind: AppIntegrationKind, keys: string[]): Promise<void> {
+  if (!keys.length) return
+  const sql = getDb()
+  await sql`
+    UPDATE app_integrations SET config_json = config_json - ${keys}::text[]
+     WHERE org_id = ${orgId} AND kind = ${kind}
+  `
+}
+
 export async function disconnectAppIntegration(orgId: string, kind: AppIntegrationKind): Promise<void> {
   const sql = getDb()
   await sql`

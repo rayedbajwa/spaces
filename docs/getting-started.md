@@ -89,7 +89,10 @@ ships without any. Supported providers and where to create a key:
 3. Read the **Model routing** card: it shows which provider routes and what
    the small / medium / large tiers resolved to, with the reason. Adjust the
    **Policy** (cost / balanced / quality, provider order, premium models,
-   pins) if you like. With OpenRouter, OpenRouter picks the model per request.
+   pins) if you like. With OpenRouter, OpenRouter picks the model and reasoning
+   effort per request: set the allowed models (include ones with tool calling,
+   e.g. `anthropic/*`) and cost preference in OpenRouter → Settings → Routing →
+   Auto Router.
 
 Keys take effect in every process within a second — no restart. See
 [Configuration → Models](reference/configuration.md#models-bring-your-own-key) for the details.

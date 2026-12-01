@@ -136,8 +136,9 @@ async function summarizeOnce(rawPrompt: string, orgId?: string): Promise<string>
   }
 
   const openAiCompatible = keys.openrouter
-    // OpenRouter ignores `reasoning` for models without it; OpenAI's endpoint rejects it, so it is OpenRouter-only.
-    ? { url: OPENROUTER_CHAT_API, key: keys.openrouter, model: OPENROUTER_COMPACT_MODEL, label: 'OpenRouter', extra: { reasoning: { effort: 'low' } } }
+    // The Auto Router picks the effort from the workspace's OpenRouter settings, so none is sent to it;
+    // a named model gets a low effort so it writes instead of spending the budget thinking.
+    ? { url: OPENROUTER_CHAT_API, key: keys.openrouter, model: OPENROUTER_COMPACT_MODEL, label: 'OpenRouter', extra: OPENROUTER_COMPACT_MODEL === 'openrouter/auto' ? {} : { reasoning: { effort: 'low' } } }
     : keys.openai
       ? { url: OPENAI_CHAT_API, key: keys.openai, model: OPENAI_COMPACT_MODEL, label: 'OpenAI', extra: {} }
       : undefined

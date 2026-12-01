@@ -1,5 +1,5 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent'
-import { getAppIntegration, getAppIntegrationCredentials, upsertAppIntegration, type AppIntegrationKind } from './app-integrations'
+import { forgetAppIntegrationConfig, getAppIntegration, getAppIntegrationCredentials, upsertAppIntegration, type AppIntegrationKind } from './app-integrations'
 import { getDb } from './db'
 import { getIntegrationAccessToken, refreshIntegrationTokens } from './integration-token'
 import { getProject, listRepos, type ProjectKnowledgeConfig } from './project-registry'
@@ -252,16 +252,32 @@ export async function atlassianAccess(orgId: string, source: 'jira' | 'confluenc
   return { token, cloudId: site.id, siteUrl: site.url }
 }
 
-/** GET with one automatic token refresh on 401 (Atlassian access tokens last an hour). */
-export async function atlassianFetchJson<T>(orgId: string, source: 'jira' | 'confluence', url: string, attempt = 0): Promise<T> {
+/**
+ * GET with one automatic token refresh on 401 (Atlassian access tokens last an
+ * hour), and one site rediscovery on 404 for the cached site: Atlassian answers
+ * 404 for /ex/<product>/<cloudId>/ when that site was renamed or removed, lost
+ * the product, or the token now belongs to another site.
+ */
+export async function atlassianFetchJson<T>(orgId: string, source: 'jira' | 'confluence', url: string, attempt = 0, siteRetried = false): Promise<T> {
   const token = await requireToken(orgId, source)
   const response = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } })
   if (response.status === 401 && attempt === 0) {
     const creds = await getAppIntegrationCredentials(orgId, source)
     if (typeof creds?.refresh_token === 'string' && creds.refresh_token) {
       await refreshIntegrationTokens(orgId, source, creds)
-      return atlassianFetchJson<T>(orgId, source, url, 1)
+      return atlassianFetchJson<T>(orgId, source, url, 1, siteRetried)
     }
+  }
+  const staleSite = response.status === 404 ? url.match(/\/ex\/(?:confluence|jira)\/([^/]+)\//)?.[1] : undefined
+  if (staleSite) {
+    await response.body?.cancel().catch(() => {})
+    // Both slots share the Atlassian token; forget the cached site for both.
+    for (const kind of ['jira', 'confluence'] as const) await forgetAppIntegrationConfig(orgId, kind, ['cloudId', 'siteUrl'])
+    if (!siteRetried) {
+      const fresh = await atlassianAccess(orgId, source).catch(() => undefined)
+      if (fresh && fresh.cloudId !== staleSite) return atlassianFetchJson<T>(orgId, source, url.replace(staleSite, fresh.cloudId), attempt, true)
+    }
+    throw new Error(`${SOURCE_LABEL[source]} couldn't find your Atlassian site: the site Spaces is connected to was not found, may not have ${SOURCE_LABEL[source]} enabled, or the connected account lost access. Reconnect Atlassian under Integrations and pick the site to use.`)
   }
   if (!response.ok) {
     const text = await response.text().catch(() => '')

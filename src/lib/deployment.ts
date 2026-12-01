@@ -115,7 +115,7 @@ export interface DeploymentStatusView {
 }
 
 export interface ProjectDeploymentView {
-  connection: { status: string; reconnectNeeded: boolean; workspaceName?: string; workspaceId?: string }
+  connection: { status: string; reconnectNeeded: boolean; workspaceName?: string; workspaceId?: string; authType?: 'oauth' | 'token' }
   target?: {
     targetId: string
     workspaceId: string
@@ -407,6 +407,32 @@ function statusFromTarget(target: DeploymentTargetRow): DeploymentStatusView {
 }
 
 /**
+ * A target marked invalid because Railway refused the credential (rejected,
+ * unreadable, not permitted) rather than because the target is gone. Fixing
+ * the credential fixes these, so they are checked again instead of staying
+ * invalid until someone re-links them.
+ */
+const CREDENTIAL_LINK_ERROR = /rejected the credential|credential can no longer be read|not permitted to access|cannot view or release|reconnect railway/i
+const CREDENTIAL_LINK_ERROR_SQL = 'rejected the credential|credential can no longer be read|not permitted to access|cannot view or release|reconnect railway'
+
+export function isCredentialLinkError(linkError: string | null | undefined): boolean {
+  return Boolean(linkError && CREDENTIAL_LINK_ERROR.test(linkError))
+}
+
+/**
+ * After the organization saves a new Railway credential: targets invalidated
+ * by the old one become valid (state unknown) so the next refresh checks them.
+ */
+export async function clearCredentialLinkErrors(orgId: string): Promise<number> {
+  const rows = await getDb()<Array<{ targetId: string }>>`
+    UPDATE project_deployment_targets SET link_state = 'valid', link_error = NULL, last_status = 'unknown', updated_at = now()
+     WHERE org_id = ${orgId} AND link_state = 'invalid' AND link_error ~* ${CREDENTIAL_LINK_ERROR_SQL}
+    RETURNING target_id AS "targetId"
+  `
+  return rows.length
+}
+
+/**
  * Refresh a project's deployment status from Railway, updating the target row
  * and (when a feature directory is known) writing `deployment-status.md`.
  * Inaccessible targets become `invalid` and never report stale data as current.
@@ -424,7 +450,7 @@ export async function refreshDeploymentStatus(projectId: string, options: Refres
   // A release in flight is settled first, so the status and history agree.
   if (!options.skipRemote) await reconcileProjectDeployments(projectId).catch(() => undefined)
   const history = await listDeploymentRecords(projectId)
-  if (!options.skipRemote && target.linkState !== 'invalid') {
+  if (!options.skipRemote && (target.linkState !== 'invalid' || isCredentialLinkError(target.linkError))) {
     try {
       const deployment = await getLatestDeployment(target.orgId, targetRef(target))
       const [updated] = await sql<DeploymentTargetRow[]>`
@@ -485,6 +511,7 @@ export async function getProjectDeployment(projectId: string): Promise<ProjectDe
       reconnectNeeded,
       ...(integration?.configJson?.workspaceName ? { workspaceName: String(integration.configJson.workspaceName) } : {}),
       ...(integration?.configJson?.workspaceId ? { workspaceId: String(integration.configJson.workspaceId) } : {}),
+      ...(integration?.configJson?.authType === 'oauth' || integration?.configJson?.authType === 'token' ? { authType: integration.configJson.authType as 'oauth' | 'token' } : {}),
     }
   }
   return {
