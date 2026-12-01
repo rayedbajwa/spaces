@@ -218,4 +218,21 @@ describe('artifact ownership API', () => {
     const res = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/handoffs/not-a-uuid/decision`, await fx.cookieFor(fx.users.productOwner, ''), { outcome: 'approve', feedback: '' })
     expect(res.status).toBe(404)
   })
+
+  test('TC-DEC-004: an in-app request-changes answer without feedback is refused', async () => {
+    const sql = getDb()
+    const gateId = await openGate({ runId: fx.runId, stepIndex: 0, kind: 'review', prompt: 'review' })
+    await recordStageHandoffs({
+      runId: fx.runId, projectId: fx.projectA.projectId, stage: 'review', stepId: 'r-app2', feature: fx.dirId,
+      artifacts: [{ kind: 'document', path: 'verification-report.md', version: 'app-v2', label: 'Verification report' }], gateId,
+      owner: await resolveArtifactOwner(fx.projectA.projectId, 'review'),
+    })
+    await attachGateToStageHandoffs(fx.runId, 'review', gateId)
+    await sql`UPDATE pipeline_runs SET status = 'paused', pause_kind = 'review', current_stage = 'review', owning_worker_id = NULL WHERE run_id = ${fx.runId}`
+    // A request-changes decision is the answer text, so an empty answer is
+    // refused before a `request_changes` with no feedback can be recorded.
+    const res = await post(`/api/runs/${fx.runId}/answer`, await fx.cookieFor(fx.users.owner, ''), { answer: '   ' })
+    expect(res.status).toBe(400)
+    expect(((await res.json()) as { error?: string }).error).toBe('Answer is required.')
+  })
 })

@@ -90,18 +90,20 @@ async function deliverOne(handoff: ArtifactHandoffRow, target: HandoffNotifyTarg
     notifyLog.warn('hand-off has no reachable owner; left actionable', { handoffId: handoff.handoffId })
     return { handoffId: handoff.handoffId, channel: null, outcome: 'undeliverable' }
   }
-  // One delivery per hand-off: a re-run, resume or reassignment must not send a
-  // second message (TC-NOT-001, notification contract).
+  // One delivery per hand-off per recipient: a re-run or resume must not send a
+  // second message, but a reassignment must reach the new owner (FR-005, T042).
   const [prior] = await getDb()<Array<{ channel: 'slack' | 'email' }>>`
     SELECT channel FROM artifact_handoff_deliveries
-     WHERE handoff_id = ${handoff.handoffId} AND outcome = 'delivered'
+     WHERE handoff_id = ${handoff.handoffId} AND recipient_user_id = ${handoff.ownerUserId} AND outcome = 'delivered'
      ORDER BY attempted_at DESC LIMIT 1`
   if (prior) {
-    notifyLog.info('hand-off already delivered; skipping a duplicate', { handoffId: handoff.handoffId, channel: prior.channel })
+    notifyLog.info('hand-off already delivered to this recipient; skipping a duplicate', { handoffId: handoff.handoffId, channel: prior.channel })
     return { handoffId: handoff.handoffId, channel: prior.channel, outcome: 'delivered' }
   }
   const policy = await loadGuardPolicy(context.orgId).catch(() => undefined)
-  const link = handoffLinkUrl({ namespace: target.project.slug, intentId: context.intentDirId, handoffId: handoff.handoffId, origin: target.origin })
+  // The project page is addressed by its readable code (`/spaces/<code>`), so
+  // the action link must use the code, falling back to the slug (FR-005).
+  const link = handoffLinkUrl({ namespace: target.project.code ?? target.project.slug, intentId: context.intentDirId, handoffId: handoff.handoffId, origin: target.origin })
   const label = `${target.project.code ? `${target.project.code} · ` : ''}${target.project.name}`
   const role = handoff.fallback ? `${handoff.responsibilityKey ?? 'Owner'} (Owner fallback)` : (handoff.responsibilityKey ?? 'Owner')
   const summary = target.summary ?? handoff.summary

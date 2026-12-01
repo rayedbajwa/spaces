@@ -1,8 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { getDb } from '../src/lib/db'
 import { upsertAppIntegration, disconnectAppIntegration } from '../src/lib/app-integrations'
-import { deliverArtifactHandoffs, type HandoffNotifyTarget } from '../src/lib/artifact-handoff-notify'
-import { getHandoff, listArtifactHandoffsForRun, recordStageHandoffs } from '../src/lib/artifact-handoff-store'
+import { deliverArtifactHandoffs, notifyHandoffDecision, renotifyOwnership, type HandoffNotifyTarget } from '../src/lib/artifact-handoff-notify'
+import { getHandoff, listArtifactHandoffsForRun, listArtifactOwnership, recordStageHandoffs } from '../src/lib/artifact-handoff-store'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
 import { saveGuardPolicy } from '../src/lib/guardrails-policy'
 import { createHandoffFixture } from './helpers/handoff-fixture'
@@ -130,5 +130,32 @@ describe('guardrail masking', () => {
     const posted = calls.filter((c) => c.url.endsWith('chat.postMessage')).map((c) => c.body).join('\n')
     expect(posted).not.toContain('secret-owner@acme-corp.com')
     expect(posted).toContain('[email]')
+  })
+})
+
+describe('reassignment and the action link', () => {
+  test('FR-005/T042: a reassigned owner is notified even after the previous owner was delivered', async () => {
+    await upsertAppIntegration({ orgId: fixture.orgId, kind: 'slack', status: 'connected', displayName: 'Slack', credentials: { access_token: 'xoxb-test' } })
+    await deliverArtifactHandoffs(await pendingHandoffs(), target)
+    expect((await deliveryRows()).filter((r) => r.outcome === 'delivered')).toHaveLength(1)
+    const [ownership] = await listArtifactOwnership(fixture.projectId, fixture.intentId)
+    // Simulate the reassignment's re-point (reassignArtifactOwner also fires a renotify).
+    await getDb()`UPDATE artifact_ownership SET owner_user_id = ${fixture.users.leadEngineer} WHERE ownership_id = ${ownership!.ownershipId}`
+    await getDb()`UPDATE artifact_handoffs SET owner_user_id = ${fixture.users.leadEngineer} WHERE ownership_id = ${ownership!.ownershipId} AND state = 'pending'`
+    await renotifyOwnership(fixture.projectId, ownership!.ownershipId)
+    const delivered = (await deliveryRows()).filter((r) => r.outcome === 'delivered')
+    expect(delivered).toHaveLength(2)
+    const rows = await getDb()<Array<{ recipientUserId: string | null }>>`
+      SELECT recipient_user_id AS "recipientUserId" FROM artifact_handoff_deliveries WHERE handoff_id = ${records[0]!.handoffId} AND outcome = 'delivered'`
+    expect(rows.map((r) => r.recipientUserId)).toContain(fixture.users.leadEngineer)
+  })
+
+  test('FR-005: the action link uses the project code, not the slug', async () => {
+    await upsertAppIntegration({ orgId: fixture.orgId, kind: 'slack', status: 'connected', displayName: 'Slack', credentials: { access_token: 'xoxb-test' } })
+    await deliverArtifactHandoffs(await pendingHandoffs(), target)
+    const posted = calls.filter((c) => c.url.endsWith('chat.postMessage')).map((c) => c.body).join('\n')
+    expect(fixture.projectCode).toBeTruthy()
+    expect(posted).toContain(`/spaces/${encodeURIComponent(fixture.projectCode!)}/intents/`)
+    expect(posted).not.toContain(`/spaces/${encodeURIComponent(fixture.projectSlug)}/intents/`)
   })
 })
