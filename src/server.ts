@@ -1837,7 +1837,9 @@ async function route(req: Request): Promise<Response> {
     })) })
   }
 
-  // Artifacts whose owner could not be resolved, oldest first.
+  // Artifacts whose owner could not be resolved, oldest first. Each item carries
+  // the intent it belongs to and the owning team, so the board panel can open
+  // the artifact and offer owner assignment without a second lookup.
   if (method === 'GET' && /^\/api\/projects\/[^/]+\/artifacts\/repair-needed$/.test(url.pathname)) {
     const projectNamespace = url.pathname.split('/')[3]!
     const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
@@ -1845,10 +1847,37 @@ async function route(req: Request): Promise<Response> {
     const denied = requireProjectRole(project, 'viewer', 'Only team members can view this project\'s artifacts.'); if (denied) return denied
     await reconcileLegacyArtifactOwnership(project.projectId).catch(() => 0)
     const rows = await listRepairNeededArtifacts(project.projectId)
+    const intentDirs = new Map<string, string>()
+    if (rows.length > 0) {
+      for (const row of await getDb()<Array<{ intentId: string; dirId: string }>>`
+        SELECT intent_id AS "intentId", dir_id AS "dirId" FROM intents WHERE project_id = ${project.projectId}`) {
+        intentDirs.set(row.intentId, row.dirId)
+      }
+    }
     return sendJson(200, { items: rows.map((o) => ({
       artifactPath: o.artifactPath, label: o.artifactLabel ?? o.artifactPath,
       stage: artifactStageFor(o.artifactPath, ARTIFACT_STAGE_FALLBACK), reason: 'no eligible owner', createdAt: o.createdAt,
+      intentId: o.intentId ? intentDirs.get(o.intentId) ?? null : null,
+      teamId: project.teamId ?? null,
     })) })
+  }
+
+  // Active members of the owning team an artifact may be assigned to, and
+  // whether the caller may make the change (owner/admin). Reads only; the
+  // reassignment endpoint below still enforces authorization.
+  if (method === 'GET' && /^\/api\/projects\/[^/]+\/artifacts\/owner-candidates$/.test(url.pathname)) {
+    const projectNamespace = url.pathname.split('/')[3]!
+    const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
+    if (!project) return sendJson(404, { error: 'Project not found.' })
+    const denied = requireProjectRole(project, 'viewer', 'Only team members can view this project\'s artifacts.'); if (denied) return denied
+    const members = project.teamId ? await listMembers(project.teamId) : []
+    const role = project.teamId && auth ? teamRole(project.teamId) : undefined
+    const canManage = Boolean(auth && role && roleAtLeast(role, 'admin'))
+    return sendJson(200, {
+      teamId: project.teamId ?? null,
+      canManage,
+      members: members.map((m) => ({ userId: m.userId, name: m.name, email: m.email, role: m.role })),
+    })
   }
 
   // Reassign an artifact's owner (team owner/admin only).

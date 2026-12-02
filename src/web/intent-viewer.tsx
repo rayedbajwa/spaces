@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { json } from './auth'
 import { LoadingBlock } from './loading'
 import { renderMarkdown } from './markdown'
+import { OwnerAssignDialog } from './owner-assignment'
 import { scopeLabel } from '../lib/intent-scope'
 
 /**
@@ -107,12 +108,16 @@ function describeEvent(e: IntentDetail['events'][number]): string {
 
 function OwnerBadge({ ownership }: { ownership?: DocOwnership | null }) {
   if (!ownership) return null
-  if (ownership.needsRepair) return <span className="owner-badge repair" title="No eligible owner could be resolved">needs owner</span>
+  if (ownership.needsRepair) return <span className="owner-badge repair" title="No eligible owner could be resolved. A team owner or admin can set one.">needs owner</span>
   const name = ownership.owner?.name ?? ownership.owner?.userId ?? 'owner'
   const role = ownership.responsibilityKey ?? 'owner'
+  const fallback = ownership.source === 'owner-fallback'
   return (
-    <span className={`owner-badge${ownership.source === 'owner-fallback' ? ' fallback' : ''}`} title={`${role}${ownership.source === 'owner-fallback' ? ' (Owner fallback)' : ''}`}>
-      {name} · {role}{ownership.source === 'owner-fallback' ? ' (fallback)' : ''}
+    <span
+      className={`owner-badge${fallback ? ' fallback' : ''}`}
+      title={fallback ? `Automatically attributed to the project Owner (${role}) because this stage already has an owner decision` : `Assigned to ${name} as ${role}`}
+    >
+      {name} · {fallback ? 'Owner fallback' : role}
     </span>
   )
 }
@@ -157,25 +162,23 @@ function DecisionControl({ projectNamespace, intentId, handoff, onDone }: { proj
   )
 }
 
-function ChangeOwnerControl({ projectNamespace, intentId, path, onDone }: { projectNamespace: string; intentId: string; path: string; onDone: () => void }) {
-  const [busy, setBusy] = useState(false)
-  const run = async () => {
-    const userId = window.prompt('New owner user id?')
-    if (!userId) return
-    const reason = window.prompt('Reason for the change?') ?? undefined
-    setBusy(true)
-    try {
-      await json(`/api/projects/${projectNamespace}/artifacts/${encodeURIComponent(intentId)}/owner`, {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ path, userId, reason }),
-      })
-      onDone()
-    } catch (e) {
-      window.alert(e instanceof Error ? e.message : String(e))
-    } finally {
-      setBusy(false)
-    }
-  }
-  return <button type="button" className="ghost-button handoff-change-owner" disabled={busy} onClick={run}>{busy ? 'Saving…' : 'Change owner'}</button>
+function ChangeOwnerControl({ projectNamespace, intentId, path, label, onDone }: { projectNamespace: string; intentId: string; path: string; label?: string | null; onDone: () => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" className="ghost-button handoff-change-owner" onClick={() => setOpen(true)}>Set owner</button>
+      {open && (
+        <OwnerAssignDialog
+          projectNamespace={projectNamespace}
+          intentId={intentId}
+          path={path}
+          label={label}
+          onClose={() => setOpen(false)}
+          onDone={() => { setOpen(false); onDone() }}
+        />
+      )}
+    </>
+  )
 }
 
 function HandoffCard({ handoff, projectNamespace, intentId, onReload }: { handoff: DocHandoff; projectNamespace: string; intentId: string; onReload: () => void }) {
@@ -371,7 +374,7 @@ export function IntentViewer({ projectNamespace, intentId, onClose, focusHandoff
                   <div className="intent-doc-head">
                     <strong>{docLabel(selected)}</strong>
                     <OwnerBadge ownership={current?.ownership} />
-                    <ChangeOwnerControl projectNamespace={projectNamespace} intentId={intentId} path={current?.path ?? selected} onDone={reload} />
+                    <ChangeOwnerControl projectNamespace={projectNamespace} intentId={intentId} path={current?.path ?? selected} label={docLabel(current?.path ?? selected)} onDone={reload} />
                     <span className="text-subtle">{current ? `specs/${intentId}/${current.path} · ${who(current.updatedBy)} · ${when(current.updatedAt)}` : ''}</span>
                     {rawUrl && <a className="ghost-button" href={rawUrl} target="_blank" rel="noreferrer">Open raw ↗</a>}
                   </div>

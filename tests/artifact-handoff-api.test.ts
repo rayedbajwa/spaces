@@ -312,6 +312,31 @@ describe('artifact ownership API', () => {
     expect([403, 404]).toContain(outsiderRun.status)
   })
 
+  test('TC-FBK-024: needs-owner items carry their intent and the owner-candidates endpoint lists the team', async () => {
+    const repairRes = await get(`/api/projects/${fx.projectC.slug}/artifacts/repair-needed`, await fx.cookieFor(fx.users.owner, ''))
+    const repair = (await repairRes.json()) as { items: Array<{ artifactPath: string; intentId: string | null; teamId: string | null }> }
+    const item = repair.items.find((entry) => entry.artifactPath === 'quickstart.md')!
+    expect(item.intentId).toBe(fx.projectC.dirId)
+    expect(item.teamId).toBeTruthy()
+
+    const ownerRes = await get(`/api/projects/${fx.projectC.slug}/artifacts/owner-candidates`, await fx.cookieFor(fx.users.owner, ''))
+    expect(ownerRes.status).toBe(200)
+    const candidates = (await ownerRes.json()) as { teamId: string | null; canManage: boolean; members: Array<{ userId: string; role: string }> }
+    expect(candidates.canManage).toBe(true)
+    expect(candidates.teamId).toBeTruthy()
+    expect(candidates.members.map((member) => member.userId)).toContain(fx.users.owner)
+    expect(candidates.members.map((member) => member.userId)).not.toContain(fx.users.outsider)
+
+    // A plain member can read the roster but may not change an owner.
+    const memberRes = await get(`/api/projects/${fx.projectC.slug}/artifacts/owner-candidates`, await fx.cookieFor(fx.users.productOwner, ''))
+    expect(memberRes.status).toBe(200)
+    expect(((await memberRes.json()) as { canManage: boolean }).canManage).toBe(false)
+
+    // Another organization sees nothing.
+    const outsiderRes = await get(`/api/projects/${fx.projectC.slug}/artifacts/owner-candidates`, await fx.cookieFor(fx.users.outsider, ''))
+    expect(outsiderRes.status).toBe(403)
+  })
+
   test('N1: a malformed hand-off id is a 404, not a 500', async () => {
     const res = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/handoffs/not-a-uuid/decision`, await fx.cookieFor(fx.users.productOwner, ''), { outcome: 'approve', feedback: '' })
     expect(res.status).toBe(404)
