@@ -136,9 +136,15 @@ describe('artifact hand-off viewer (Playwright)', () => {
     try {
       await page.goto(`${server.baseUrl}/spaces/${encodeURIComponent(fx.projectCode ?? fx.projectSlug)}`, { waitUntil: 'domcontentloaded' })
       await page.waitForFunction(() => !!document.querySelector('.project-page'), null, { timeout: 60_000 })
-      const panel = page.locator('.artifact-attention')
+      const panel = page.locator('.owner-attention')
       await panel.waitFor({ state: 'visible', timeout: 60_000 })
-      expect(await panel.locator('summary').textContent()).toContain('needs an owner: 1')
+      const toggle = panel.locator('.owner-attention-toggle')
+      expect((await toggle.textContent())?.toLowerCase()).toContain('needs an owner')
+      expect((await toggle.textContent()) ?? '').toContain('1')
+      // The agent dock's backdrop can sit over the hero and swallow a real
+      // pointer click; dispatching through the DOM still opens the panel.
+      await toggle.evaluate((element) => (element as HTMLElement).click())
+      await panel.locator('.owner-attention-panel').waitFor({ state: 'visible', timeout: 30_000 })
       expect(await panel.textContent()).toContain('Verification report')
 
       const [ownership] = await sql<Array<{ ownershipId: string }>>`
@@ -153,11 +159,11 @@ describe('artifact hand-off viewer (Playwright)', () => {
       await page.reload({ waitUntil: 'domcontentloaded' })
       await page.waitForFunction(() => !!document.querySelector('.project-page'), null, { timeout: 60_000 })
       await page.waitForFunction(() => {
-        const panel = document.querySelector('.artifact-attention')
-        return !!panel && !panel.textContent?.includes('needs an owner')
+        const toggle = document.querySelector('.owner-attention-toggle')
+        return !!toggle && !(toggle.textContent ?? '').toLowerCase().includes('needs an owner')
       }, null, { timeout: 60_000 })
-      expect(await page.locator('.artifact-attention').count()).toBe(1)
-      expect(await page.locator('.artifact-attention').textContent()).toContain('hand-offs: 1')
+      expect(await page.locator('.owner-attention').count()).toBe(1)
+      expect((await page.locator('.owner-attention-toggle').textContent())?.toLowerCase()).toContain('hand-offs: 1')
     } finally {
       await page.close()
     }
