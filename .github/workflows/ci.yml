@@ -184,7 +184,7 @@ jobs:
         env:
           DATABASE_URL: postgres://aidlc:aidlc@localhost:5432/aidlc
           ENCRYPTION_KEY: ci-test-encryption-key-not-a-real-secret-value
-        run: bun test tests/artifact-ownership.test.ts tests/artifact-handoff-store.test.ts tests/artifact-handoff-gate.test.ts tests/artifact-handoff-api.test.ts tests/artifact-handoff.e2e.test.ts tests/artifact-handoff-notify.test.ts
+        run: bun test tests/artifact-ownership.test.ts tests/artifact-handoff-store.test.ts tests/artifact-handoff-gate.test.ts tests/artifact-handoff-api.test.ts tests/artifact-handoff.e2e.test.ts tests/artifact-handoff-notify.test.ts tests/owner-fallback.test.ts
 
       - name: Stop responsibility server
         if: always()

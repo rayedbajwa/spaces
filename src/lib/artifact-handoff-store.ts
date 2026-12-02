@@ -47,6 +47,7 @@ export type HandoffAction =
   | 'decided'
   | 'superseded'
   | 'closed'
+  | 'owner-fallback-attributed'
 
 export interface ArtifactOwnershipRow {
   ownershipId: string
@@ -663,39 +664,6 @@ export async function listRepairNeededArtifacts(projectId: string): Promise<Arti
   return await getDb()<ArtifactOwnershipRow[]>`
     SELECT ${getDb().unsafe(OWNERSHIP_COLS)} FROM artifact_ownership o LEFT JOIN users u ON u.user_id = o.owner_user_id
      WHERE o.project_id = ${projectId} AND o.state = 'repair_needed' ORDER BY o.created_at ASC`
-}
-
-/**
- * Record `repair_needed` ownership for intent documents that predate this
- * feature (or whose ownership write failed), so no artifact is silently
- * unowned (FR-001/FR-011, SC-009, data-model "Repair posture"). Idempotent;
- * a document that already has an ownership row is left alone.
- */
-export async function backfillRepairNeededOwnership(projectId: string, intentId?: string | null): Promise<number> {
-  const db = getDb()
-  const rows = await db<Array<{ intentId: string; path: string; sha256: string }>>`
-    SELECT d.intent_id AS "intentId", d.path, d.sha256
-      FROM intent_documents d JOIN intents i ON i.intent_id = d.intent_id
-     WHERE i.project_id = ${projectId} AND i.deleted_at IS NULL
-       AND (${intentId ?? null}::uuid IS NULL OR d.intent_id = ${intentId ?? null}::uuid)
-       AND NOT EXISTS (
-         SELECT 1 FROM artifact_ownership o
-          WHERE o.intent_id = d.intent_id AND o.artifact_kind = 'document' AND o.artifact_path = d.path
-       )`
-  if (rows.length === 0) return 0
-  const orgId = await orgIdForProject(projectId)
-  await db.begin(async (tx) => {
-    for (const row of rows) {
-      await tx`
-        INSERT INTO artifact_ownership
-          (ownership_id, project_id, org_id, intent_id, artifact_kind, artifact_path, artifact_version,
-           artifact_label, owner_user_id, responsibility_id, responsibility_key, source, state, resolved_at, updated_at)
-        VALUES (${randomUUID()}, ${projectId}, ${orgId}, ${row.intentId}, 'document', ${row.path}, ${row.sha256},
-                ${artifactLabelFor(row.path)}, NULL, NULL, NULL, NULL, 'repair_needed', now(), now())
-        ON CONFLICT (intent_id, artifact_kind, artifact_path) WHERE intent_id IS NOT NULL DO NOTHING`
-    }
-  })
-  return rows.length
 }
 
 /** The current ownership rows for one intent, keyed by artifact path. */

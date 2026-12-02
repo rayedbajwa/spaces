@@ -18,6 +18,7 @@ interface Fixture {
   baseUrl: string
   projectA: { projectId: string; slug: string }
   projectB: { projectId: string; slug: string }
+  projectC: { projectId: string; slug: string; dirId: string; runId: string }
   dirId: string
   runId: string
   users: { owner: string; admin: string; productOwner: string; outsider: string }
@@ -80,6 +81,24 @@ beforeAll(async () => {
   const [po] = await sql<Array<{ responsibilityId: string }>>`SELECT responsibility_id AS "responsibilityId" FROM project_responsibilities WHERE project_id = ${projectA.projectId} AND standard_key = 'product-owner'`
   if (po) await replaceAssignments(projectA.projectId, po.responsibilityId, [productOwner.userId], owner.userId)
 
+  // A project the running server has never reconciled, so the zero-candidate
+  // cache cannot hide the documents this test adds (research R7).
+  const projectC = await createProject({ name: `Art Project C ${suffix}`, slug: `art-project-c-${suffix}`, teamId: teamA, createdBy: owner.userId })
+  await seedProjectResponsibilities(projectC.projectId, owner.userId)
+  const dirC = `016-owner-fallback-${suffix}`
+  const intentC = randomUUID()
+  await sql`INSERT INTO intents (intent_id, project_id, dir_id, title, status, active)
+    VALUES (${intentC}, ${projectC.projectId}, ${dirC}, 'Owner fallback intent', 'specified', true)`
+  for (const [p, kind, c] of [['delivery-report.md', 'delivery', '# Delivery\n'], ['quickstart.md', 'plan', '# Quickstart\n']] as const) {
+    await sql`INSERT INTO intent_documents (intent_id, path, kind, content, sha256, bytes, updated_by)
+      VALUES (${intentC}, ${p}, ${kind}, ${c}, ${randomUUID()}, ${c.length}, 'agent')`
+  }
+  const runC = await createRun({ projectNamespace: projectC.slug, projectLabel: projectC.name, projectPath: '/tmp/art-api-c', pipelineName: 'test', feature: dirC, options: {} as FlowOptions, template: { stages: [] } as unknown as PipelineTemplate, projectId: projectC.projectId })
+  await sql`UPDATE pipeline_runs SET template_json = ${sql.json({ steps: [{ id: 'gate-0', stage: 'deliver', role: 'owner' }] } as never)} WHERE run_id = ${runC.runId}`
+  const gateC = await openGate({ runId: runC.runId, stepIndex: 0, kind: 'review', prompt: 'deliver review' })
+  await sql`INSERT INTO approval_decisions (decision_id, gate_id, run_id, outcome, feedback, decided_by)
+    VALUES (${randomUUID()}, ${gateC}, ${runC.runId}, 'approve', NULL, ${owner.userId})`
+
   const dirId = `015-art-api-${suffix}`
   const intentId = randomUUID()
   await sql`INSERT INTO intents (intent_id, project_id, dir_id, title, status, active) VALUES (${intentId}, ${projectA.projectId}, ${dirId}, 'Art API intent', 'specified', true)`
@@ -104,13 +123,15 @@ beforeAll(async () => {
     baseUrl,
     projectA: { projectId: projectA.projectId, slug: projectA.slug },
     projectB: { projectId: projectB.projectId, slug: projectB.slug },
+    projectC: { projectId: projectC.projectId, slug: projectC.slug, dirId: dirC, runId: runC.runId },
     dirId, runId: run.runId,
     users: { owner: owner.userId, admin: admin.userId, productOwner: productOwner.userId, outsider: outsider.userId },
     cookieFor,
     stop: async () => {
       try {
-        await sql`DELETE FROM artifact_handoff_events WHERE project_id = ${projectA.projectId}`
-        await sql`DELETE FROM projects WHERE project_id IN (${projectA.projectId}, ${projectB.projectId})`
+        await sql`DELETE FROM artifact_handoff_events WHERE project_id IN (${projectA.projectId}, ${projectC.projectId})`
+        await sql`DELETE FROM pipeline_runs WHERE project_id IN (${projectA.projectId}, ${projectB.projectId}, ${projectC.projectId})`
+        await sql`DELETE FROM projects WHERE project_id IN (${projectA.projectId}, ${projectB.projectId}, ${projectC.projectId})`
         await sql`DELETE FROM teams WHERE team_id IN (${teamA}, ${teamB})`
         await sql`DELETE FROM organizations WHERE org_id IN (${orgA}, ${orgB})`
         await sql`DELETE FROM auth_sessions WHERE user_id IN ${sql([owner.userId, admin.userId, productOwner.userId, outsider.userId])}`
@@ -255,6 +276,40 @@ describe('artifact ownership API', () => {
     expect(handoff!.state).toBe('decided')
     const [decision] = await sql<Array<{ approvalDecisionId: string | null }>>`SELECT approval_decision_id AS "approvalDecisionId" FROM artifact_handoff_decisions WHERE handoff_id = ${row!.handoffId}`
     expect(decision?.approvalDecisionId).not.toBeNull()
+  })
+
+  test('TC-FBK-020/021/022/023: the reconciled surfaces agree and access is unchanged', async () => {
+    // Project C has never been reconciled by the running server, so a cold read is
+    // guaranteed without reaching into the server process cache (research R7).
+    const repairRes = await get(`/api/projects/${fx.projectC.slug}/artifacts/repair-needed`, await fx.cookieFor(fx.users.owner, ''))
+    expect(repairRes.status).toBe(200)
+    const repair = (await repairRes.json()) as { items: Array<{ artifactPath: string; stage: string }> }
+    const paths = repair.items.map((item) => item.artifactPath)
+    expect(paths).not.toContain('delivery-report.md')
+    expect(paths).toContain('quickstart.md')
+    expect(repair.items.find((item) => item.artifactPath === 'quickstart.md')?.stage).toBe('plan')
+
+    const detailRes = await get(`/api/projects/${fx.projectC.slug}/features/${fx.projectC.dirId}`, await fx.cookieFor(fx.users.productOwner, ''))
+    expect(detailRes.status).toBe(200)
+    const detail = (await detailRes.json()) as { documents: Array<{ path: string; ownership: { state: string; source: string | null; responsibilityKey: string | null; needsRepair: boolean; owner: { userId: string } | null } | null }> }
+    const deliveredDoc = detail.documents.find((doc) => doc.path === 'delivery-report.md')!
+    expect(deliveredDoc.ownership).toMatchObject({
+      state: 'owned', source: 'owner-fallback', responsibilityKey: 'owner', needsRepair: false,
+    })
+    expect(deliveredDoc.ownership?.owner?.userId).toBe(fx.users.owner)
+    const gapDoc = detail.documents.find((doc) => doc.path === 'quickstart.md')!
+    expect(gapDoc.ownership).toMatchObject({ state: 'repair_needed', needsRepair: true, owner: null })
+
+    const snapshotRes = await get(`/api/runs/${fx.projectC.runId}`, await fx.cookieFor(fx.users.owner, ''))
+    expect(snapshotRes.status).toBe(200)
+    const snapshot = (await snapshotRes.json()) as { artifactsNeedingOwner: number }
+    expect(snapshot.artifactsNeedingOwner).toBe(repair.items.length)
+
+    // Access is unchanged: attribution grants nothing and non-members read nothing.
+    const outsiderRepair = await get(`/api/projects/${fx.projectC.slug}/artifacts/repair-needed`, await fx.cookieFor(fx.users.outsider, ''))
+    expect(outsiderRepair.status).toBe(403)
+    const outsiderRun = await get(`/api/runs/${fx.projectC.runId}`, await fx.cookieFor(fx.users.outsider, ''))
+    expect([403, 404]).toContain(outsiderRun.status)
   })
 
   test('N1: a malformed hand-off id is a 404, not a 500', async () => {

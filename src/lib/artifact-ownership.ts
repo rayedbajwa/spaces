@@ -24,6 +24,9 @@ import {
 export type ArtifactKind = 'document' | 'change-set'
 export type OwnershipSource = 'explicit' | 'owner-fallback' | 'unresolved'
 
+/** The stage an unrecognised artifact path is attributed and displayed as. */
+export const ARTIFACT_STAGE_FALLBACK = 'implement'
+
 /** One artifact a stage produced, ready to be owned and handed off. */
 export interface ArtifactInput {
   kind: ArtifactKind
@@ -117,7 +120,7 @@ function pathParts(relativePath: string): string[] {
  * The stage that produces a document. Unknown paths fall back to the run's
  * current stage, so a new document is never left unowned.
  */
-export function artifactStageFor(relativePath: string, fallbackStage: string): string {
+export function artifactStageFor(relativePath: string, fallbackStage: string = ARTIFACT_STAGE_FALLBACK): string {
   const parts = pathParts(relativePath)
   const lower = parts.join('/').toLowerCase()
   const base = parts[parts.length - 1]?.toLowerCase() ?? ''
@@ -217,6 +220,18 @@ export async function resolveArtifactOwner(projectId: string, stage: string): Pr
     source: resolution.status === 'owner-fallback' ? 'owner-fallback' : 'explicit',
     repairNeeded: false,
   }
+}
+
+/**
+ * The project Owner as an automatic attribution (016-owner-fallback): the
+ * eligible Owner resolved through the existing seed-and-retry path, labelled
+ * `owner-fallback` because the attribution is automatic. An unresolved Owner
+ * stays repair-needed; no owner is invented.
+ */
+export async function resolveOwnerFallback(projectId: string): Promise<ResolvedArtifactOwner> {
+  const resolved = await resolveArtifactOwner(projectId, 'owner')
+  if (resolved.repairNeeded || !resolved.ownerUserId) return resolved
+  return { ...resolved, responsibilityKey: 'owner', roleName: roleName('owner'), source: 'owner-fallback' }
 }
 
 /**
