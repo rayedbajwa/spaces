@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AuthRoot, json, navigate, useAuth } from './auth'
 import { AppSidebar, PageHead, SearchBox, TopStrip, type ArchivedCardSummary } from './shell'
@@ -19,33 +19,168 @@ import { LoadingBlock, SkeletonRows, SkeletonTiles, Spinner } from './loading'
 import { renderMarkdown } from './markdown'
 import { IntentViewer } from './intent-viewer'
 
-/** 015: a compact board panel — the signed-in user's hand-offs and unowned artifacts. */
-function ArtifactHandoffPanel({ namespace }: { namespace: string }) {
-  const [queue, setQueue] = useState<Array<{ handoffId: string; stage: string; artifactPath: string; artifactLabel: string | null; state: string }>>([])
-  const [repair, setRepair] = useState<Array<{ artifactPath: string; label: string; stage: string }>>([])
-  useEffect(() => {
-    let cancelled = false
-    Promise.all([
-      getJson<{ items: Array<{ handoffId: string; stage: string; artifactPath: string; artifactLabel: string | null; state: string }> }>(`/api/projects/${namespace}/artifacts/handoffs`).catch(() => ({ items: [] })),
-      getJson<{ items: Array<{ artifactPath: string; label: string; stage: string }> }>(`/api/projects/${namespace}/artifacts/repair-needed`).catch(() => ({ items: [] })),
-    ]).then(([q, r]) => { if (!cancelled) { setQueue(q.items); setRepair(r.items) } })
-    return () => { cancelled = true }
+/** 016-owner-fallback: the board's artifact-ownership panel — needs-owner list, hand-offs and assignment. */
+type HandoffQueueItem = { handoffId: string; stage: string; artifactPath: string; artifactLabel: string | null; state: string }
+type RepairItem = { artifactPath: string; label: string; stage: string; intentId?: string | null; teamId?: string | null }
+
+function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; onOpenIntent?: (intentId: string) => void }) {
+  const [queue, setQueue] = useState<HandoffQueueItem[]>([])
+  const [repair, setRepair] = useState<RepairItem[]>([])
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [stageFilter, setStageFilter] = useState('all')
+  const [assigning, setAssigning] = useState<RepairItem | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+
+  const load = useCallback(async () => {
+    const [q, r] = await Promise.all([
+      getJson<{ items: HandoffQueueItem[] }>(`/api/projects/${namespace}/artifacts/handoffs`).catch(() => ({ items: [] })),
+      getJson<{ items: RepairItem[] }>(`/api/projects/${namespace}/artifacts/repair-needed`).catch(() => ({ items: [] })),
+    ])
+    setQueue(q.items)
+    setRepair(r.items)
   }, [namespace])
+
+  useEffect(() => { void load() }, [load])
+
+  const refresh = async () => {
+    setRefreshing(true)
+    try { await load() } finally { setRefreshing(false) }
+  }
+
+  const stageCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of repair) counts.set(item.stage, (counts.get(item.stage) ?? 0) + 1)
+    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+  }, [repair])
+
+  const filtered = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return repair.filter((item) =>
+      (stageFilter === 'all' || item.stage === stageFilter)
+      && (!needle || item.label.toLowerCase().includes(needle) || item.artifactPath.toLowerCase().includes(needle) || item.stage.toLowerCase().includes(needle)))
+  }, [repair, query, stageFilter])
+
+  const grouped = useMemo(() => {
+    const groups = new Map<string, RepairItem[]>()
+    for (const item of filtered) groups.set(item.stage, [...(groups.get(item.stage) ?? []), item])
+    return [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
+  }, [filtered])
+
   if (queue.length === 0 && repair.length === 0) return null
+
   return (
-    <details className="artifact-attention">
-      <summary>
-        {repair.length > 0 && <span className="chip attention">needs an owner: {repair.length}</span>}
-        {queue.length > 0 && <span className="chip attention">hand-offs: {queue.length}</span>}
-      </summary>
-      <div className="artifact-attention-list">
-        {repair.length > 0 && (<><strong>Needs an owner</strong><ul>{repair.map((r) => <li key={r.artifactPath}>{r.label} <span className="text-subtle">{r.stage}</span></li>)}</ul></>)}
-        {queue.length > 0 && (<><strong>Your hand-offs</strong><ul>{queue.map((h) => <li key={h.handoffId}>{h.artifactLabel ?? h.artifactPath} <span className="text-subtle">{h.stage}</span></li>)}</ul></>)}
-      </div>
-    </details>
+    <div className="owner-attention">
+      <button
+        type="button"
+        className={`chip attention chip-button owner-attention-toggle${open ? ' open' : ''}`}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="owner-attention-dot" aria-hidden="true" />
+        {repair.length > 0 ? <>Needs an owner: <strong>{repair.length}</strong></> : <>Hand-offs: <strong>{queue.length}</strong></>}
+        {repair.length > 0 && queue.length > 0 && <span className="owner-attention-sub">· {queue.length} hand-off{queue.length === 1 ? '' : 's'}</span>}
+        <span className="owner-attention-caret" aria-hidden="true">{open ? '▴' : '▾'}</span>
+      </button>
+
+      {open && (
+        <section className="owner-attention-panel" role="dialog" aria-label="Artifacts and hand-offs">
+          <header className="owner-attention-head">
+            <div>
+              <h3>Needs an owner</h3>
+              <p>
+                Artifacts from a stage the Owner already decided are attributed automatically and labelled
+                <em> Owner fallback</em>. Only stages with no decision, or no eligible Owner, stay in this list.
+              </p>
+            </div>
+            <div className="owner-attention-head-actions">
+              <button type="button" className="ghost-button" onClick={() => void refresh()} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh'}</button>
+              <button type="button" className="ghost-button owner-attention-close" aria-label="Close" onClick={() => setOpen(false)}>✕</button>
+            </div>
+          </header>
+
+          {repair.length > 0 ? (
+            <>
+              <div className="owner-attention-tools">
+                <input
+                  type="search"
+                  className="owner-attention-search"
+                  placeholder="Filter by name, path or stage…"
+                  aria-label="Filter artifacts"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                />
+                <select aria-label="Filter by stage" value={stageFilter} onChange={(event) => setStageFilter(event.target.value)}>
+                  <option value="all">All stages ({repair.length})</option>
+                  {stageCounts.map(([stage, count]) => <option key={stage} value={stage}>{stage} ({count})</option>)}
+                </select>
+              </div>
+
+              <div className="owner-attention-groups">
+                {grouped.map(([stage, items]) => (
+                  <div className="owner-attention-group" key={stage}>
+                    <h4><span className="owner-stage-pill">{stage}</span><span className="owner-group-count">{items.length}</span></h4>
+                    {items.map((item) => (
+                      <div className="owner-attention-row" key={`${item.intentId ?? ''}-${item.artifactPath}`}>
+                        <div className="owner-row-main">
+                          <strong title={item.label}>{item.label}</strong>
+                          <small title={item.artifactPath}>{item.artifactPath}</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="ghost-button owner-row-open"
+                          disabled={!item.intentId}
+                          title={item.intentId ? 'Open this intent' : 'This artifact has no intent to open'}
+                          onClick={() => { if (item.intentId) { onOpenIntent?.(item.intentId); setOpen(false) } }}
+                        >
+                          Open
+                        </button>
+                        <button type="button" className="secondary-button owner-row-assign" disabled={!item.intentId} onClick={() => setAssigning(item)}>Set owner</button>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {filtered.length === 0 && <p className="text-subtle owner-attention-empty">No artifact matches that filter.</p>}
+              </div>
+            </>
+          ) : (
+            <p className="owner-attention-clear">Every artifact has an owner.</p>
+          )}
+
+          {queue.length > 0 && (
+            <div className="owner-attention-handoffs">
+              <h4>Your hand-offs <span className="owner-group-count">{queue.length}</span></h4>
+              {queue.map((handoff) => (
+                <div className="owner-attention-row" key={handoff.handoffId}>
+                  <div className="owner-row-main">
+                    <strong title={handoff.artifactLabel ?? handoff.artifactPath}>{handoff.artifactLabel ?? handoff.artifactPath}</strong>
+                    <small>{handoff.stage} · {handoff.state}</small>
+                  </div>
+                  <span className="owner-handoff-hint">Decide in the intent</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {assigning?.intentId && (
+        <OwnerAssignDialog
+          projectNamespace={namespace}
+          intentId={assigning.intentId}
+          path={assigning.artifactPath}
+          label={assigning.label}
+          onClose={() => setAssigning(null)}
+          onDone={() => { setAssigning(null); void load() }}
+        />
+      )}
+    </div>
   )
 }
+
 import { LogText } from './log-text'
+import { OwnerAssignDialog } from './owner-assignment'
 import { RunErrorDetail, runErrorLine, runErrorMarkdown } from './provider-error-view'
 import { composeChoiceAnswer, composeRecommendationList, parseAgentQuestion, parseRecommendations } from './agent-choices'
 import { AgentChoicePicker, OTHER_CHOICE, RecommendationChecklist } from './agent-choice-picker'
@@ -2659,7 +2794,7 @@ function App() {
                     <PullRequestLinks pullRequests={projectPullRequests ?? selectedCardFresh.pullRequests} />
                     <button className="chip chip-button new-feature" disabled={busy || runInFlight} onClick={() => void startNewFeature()} title="Start the project's next intent: pulls the latest code, refreshes memory and context, then writes a new spec" type="button">＋ New intent</button>
                     {projectDetail && <span className="chip"><strong>{projectDetail.repos.filter((r) => r.label !== 'governance').length}</strong> repositor{projectDetail.repos.filter((r) => r.label !== 'governance').length === 1 ? 'y' : 'ies'}</span>}
-                    <ArtifactHandoffPanel namespace={selectedCardFresh.projectNamespace} />
+                    <ArtifactHandoffPanel namespace={selectedCardFresh.projectNamespace} onOpenIntent={(intentId) => setViewingIntent(intentId)} />
                     {selectedCardFresh.automationState && selectedCardFresh.automationState.state !== 'idle' && selectedCardFresh.automationState.state !== 'completed' && (
                       <button className={`chip attention chip-button`} onClick={() => setActiveProjectTab('assistant')} type="button">{selectedCardFresh.automationState.state.replace('_', ' ')} →</button>
                     )}

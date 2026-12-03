@@ -10,8 +10,16 @@ import { replaceAssignments, seedProjectResponsibilities, type StandardResponsib
 import { createRun, openGate } from '../../src/lib/run-store'
 import type { FlowOptions } from '../../src/lib/aidlc'
 import type { PipelineTemplate } from '../../src/lib/pipeline-template'
+import type { HandoffOutcome } from '../../src/lib/artifact-handoff-store'
 
 const ROOT = path.resolve(import.meta.dir, '..', '..')
+
+export interface GateDecisionInput {
+  stage: string
+  outcome?: HandoffOutcome
+  decidedBy?: string
+  decidedAt?: Date
+}
 
 export interface HandoffFixture {
   orgId: string
@@ -27,6 +35,8 @@ export interface HandoffFixture {
   assign: (key: StandardResponsibilityKey, userIds: string[]) => Promise<void>
   addDocument: (relativePath: string, content: string) => Promise<string>
   openReviewGate: () => Promise<string>
+  /** Record a closed review-gate decision for `stage` on the fixture run (the pre-015 path). */
+  recordGateDecision: (input: GateDecisionInput) => Promise<{ gateId: string; decisionId: string }>
   cleanup: () => Promise<void>
 }
 
@@ -77,6 +87,22 @@ export async function createHandoffFixture(): Promise<HandoffFixture> {
   })
   const openReviewGate = () => openGate({ runId: run.runId, stepIndex: 0, kind: 'review', prompt: 'review' })
 
+  // The run's template is built up as gate decisions are recorded, so the gate's
+  // `step_index` maps to the stage the decision was made for (a gate decision is
+  // attributed through `template_json.steps[step_index].stage`).
+  const gateSteps: Array<{ id: string; stage: string; role: string }> = []
+  const recordGateDecision = async (input: GateDecisionInput) => {
+    const stepIndex = gateSteps.length
+    gateSteps.push({ id: `gate-${stepIndex}`, stage: input.stage, role: 'owner' })
+    await sql`UPDATE pipeline_runs SET template_json = ${sql.json({ steps: gateSteps })}, status = 'paused', pause_kind = 'review', current_stage = ${input.stage} WHERE run_id = ${run.runId}`
+    const gateId = await openGate({ runId: run.runId, stepIndex, kind: 'review', prompt: `${input.stage} review` })
+    const decisionId = randomUUID()
+    await sql`INSERT INTO approval_decisions (decision_id, gate_id, run_id, outcome, feedback, decided_by, decided_at)
+      VALUES (${decisionId}, ${gateId}, ${run.runId}, ${input.outcome ?? 'approve'}, NULL,
+              ${input.decidedBy ?? owner.userId}, ${input.decidedAt ?? new Date()})`
+    return { gateId, decisionId }
+  }
+
   const responsibilities = new Map<string, string>()
   for (const row of await sql<Array<{ responsibilityId: string; standardKey: string | null }>>`
     SELECT responsibility_id AS "responsibilityId", standard_key AS "standardKey"
@@ -104,6 +130,9 @@ export async function createHandoffFixture(): Promise<HandoffFixture> {
   const cleanup = async () => {
     try {
       await sql`DELETE FROM artifact_handoff_events WHERE project_id = ${project.projectId}`
+      // Runs are orphaned by the project delete (project_id is ON DELETE SET NULL),
+      // so remove this fixture's runs (including a run whose project was nulled).
+      await sql`DELETE FROM pipeline_runs WHERE project_id = ${project.projectId} OR project_namespace = ${project.slug}`
       await sql`DELETE FROM projects WHERE project_id = ${project.projectId}`
       await sql`DELETE FROM teams WHERE team_id = ${teamId}`
       await sql`DELETE FROM organizations WHERE org_id = ${orgId}`
@@ -119,7 +148,7 @@ export async function createHandoffFixture(): Promise<HandoffFixture> {
     orgId, teamId, projectId: project.projectId, projectSlug: project.slug, projectCode: project.code ?? null,
     dirId, intentId, runId: run.runId, projectRoot,
     users: { owner: owner.userId, productOwner: productOwner.userId, leadEngineer: leadEngineer.userId, qa: qa.userId, outsider: outsider.userId },
-    assign, addDocument, openReviewGate, cleanup,
+    assign, addDocument, openReviewGate, recordGateDecision, cleanup,
   }
 }
 

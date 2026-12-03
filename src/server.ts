@@ -94,13 +94,13 @@ import { findOpenPullRequests, type OpenPullRequestLink } from './lib/delivery'
 import { featureTitle, listFeatures, retitleSpec } from './lib/features'
 import { IntentActionRefused, changeIntentDocuments, getIntentDetail, currentIntentDirId, ensureIntentsSynced, getIntentDocument, hasIntentRecords, isIntentDeleted, listDocumentIndex, listIntentSummaries, listIntents, markIntentDeleted, projectActiveIntent, readIntentDocument, setActiveIntent } from './lib/intent-store'
 import {
-  backfillRepairNeededOwnership,
   decideHandoff, emitHandoffFeedback, getHandoff, getHandoffHistory, listArtifactHandoffsForRun,
   listArtifactOwnership, listDecisionsForHandoffs, listIntentHandoffs, listOwnerQueue,
   listRepairNeededArtifacts, reassignArtifactOwner,
 } from './lib/artifact-handoff-store'
 import { notifyHandoffDecision } from './lib/artifact-handoff-notify'
-import { artifactStageFor } from './lib/artifact-ownership'
+import { reconcileLegacyArtifactOwnership } from './lib/artifact-owner-fallback'
+import { ARTIFACT_STAGE_FALLBACK, artifactStageFor } from './lib/artifact-ownership'
 
 /** A route parameter that must be a UUID before it reaches a `uuid` column. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -1777,9 +1777,10 @@ async function route(req: Request): Promise<Response> {
     if (projectMeta) await ensureIntentsSynced(project.projectId, projectMeta.path).catch(() => undefined)
     const detail = await getIntentDetail(project.projectId, featureId)
     if (!detail) return sendJson(404, { error: `Intent ${featureId} does not exist.` })
-    // Documents recorded before this feature (or whose ownership write failed)
-    // are surfaced as repair_needed rather than silently unowned (FR-001/FR-011, SC-009).
-    await backfillRepairNeededOwnership(project.projectId, detail.intent.intentId).catch(() => 0)
+    // Documents recorded before ownership existed (or whose ownership write
+    // failed) are reconciled: decided stages attribute to the Owner fallback,
+    // genuine gaps stay repair_needed (FR-001/FR-007, SC-009).
+    await reconcileLegacyArtifactOwnership(project.projectId, detail.intent.intentId).catch(() => 0)
     const [ownershipRows, handoffRows] = await Promise.all([
       listArtifactOwnership(project.projectId, detail.intent.intentId),
       listIntentHandoffs(project.projectId, detail.intent.intentId),
@@ -1836,18 +1837,47 @@ async function route(req: Request): Promise<Response> {
     })) })
   }
 
-  // Artifacts whose owner could not be resolved, oldest first.
+  // Artifacts whose owner could not be resolved, oldest first. Each item carries
+  // the intent it belongs to and the owning team, so the board panel can open
+  // the artifact and offer owner assignment without a second lookup.
   if (method === 'GET' && /^\/api\/projects\/[^/]+\/artifacts\/repair-needed$/.test(url.pathname)) {
     const projectNamespace = url.pathname.split('/')[3]!
     const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
     if (!project) return sendJson(404, { error: 'Project not found.' })
     const denied = requireProjectRole(project, 'viewer', 'Only team members can view this project\'s artifacts.'); if (denied) return denied
-    await backfillRepairNeededOwnership(project.projectId).catch(() => 0)
+    await reconcileLegacyArtifactOwnership(project.projectId).catch(() => 0)
     const rows = await listRepairNeededArtifacts(project.projectId)
+    const intentDirs = new Map<string, string>()
+    if (rows.length > 0) {
+      for (const row of await getDb()<Array<{ intentId: string; dirId: string }>>`
+        SELECT intent_id AS "intentId", dir_id AS "dirId" FROM intents WHERE project_id = ${project.projectId}`) {
+        intentDirs.set(row.intentId, row.dirId)
+      }
+    }
     return sendJson(200, { items: rows.map((o) => ({
       artifactPath: o.artifactPath, label: o.artifactLabel ?? o.artifactPath,
-      stage: artifactStageFor(o.artifactPath, 'implement'), reason: 'no eligible owner', createdAt: o.createdAt,
+      stage: artifactStageFor(o.artifactPath, ARTIFACT_STAGE_FALLBACK), reason: 'no eligible owner', createdAt: o.createdAt,
+      intentId: o.intentId ? intentDirs.get(o.intentId) ?? null : null,
+      teamId: project.teamId ?? null,
     })) })
+  }
+
+  // Active members of the owning team an artifact may be assigned to, and
+  // whether the caller may make the change (owner/admin). Reads only; the
+  // reassignment endpoint below still enforces authorization.
+  if (method === 'GET' && /^\/api\/projects\/[^/]+\/artifacts\/owner-candidates$/.test(url.pathname)) {
+    const projectNamespace = url.pathname.split('/')[3]!
+    const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
+    if (!project) return sendJson(404, { error: 'Project not found.' })
+    const denied = requireProjectRole(project, 'viewer', 'Only team members can view this project\'s artifacts.'); if (denied) return denied
+    const members = project.teamId ? await listMembers(project.teamId) : []
+    const role = project.teamId && auth ? teamRole(project.teamId) : undefined
+    const canManage = Boolean(auth && role && roleAtLeast(role, 'admin'))
+    return sendJson(200, {
+      teamId: project.teamId ?? null,
+      canManage,
+      members: members.map((m) => ({ userId: m.userId, name: m.name, email: m.email, role: m.role })),
+    })
   }
 
   // Reassign an artifact's owner (team owner/admin only).
@@ -4160,6 +4190,10 @@ async function snapshotFromRow(row: RunRow): Promise<RunSnapshot> {
     })
     .join('')
   const stages = (row.templateJson?.steps ?? []).map((s) => s.stage as StageName)
+  // Every surface reports the same resolved state: the snapshotted count runs
+  // the same reconcile the needs-owner list and intent detail do (throttled
+  // for a project with no candidates).
+  if (row.projectId) await reconcileLegacyArtifactOwnership(row.projectId).catch(() => 0)
   const artifactHandoffs = row.projectId ? await listArtifactHandoffsForRun(row.runId) : []
   const artifactsNeedingOwner = row.projectId ? (await listRepairNeededArtifacts(row.projectId)).length : 0
   return {

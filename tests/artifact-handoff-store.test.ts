@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { applySchema, getDb } from '../src/lib/db'
 import {
-  backfillRepairNeededOwnership,
   closeHandoffsForRun, decideHandoff, getHandoff, getHandoffHistory, listArtifactHandoffsForRun,
   listArtifactOwnership, listIntentHandoffs, listOwnerQueue, listRepairNeededArtifacts,
   reassignArtifactOwner, recordStageHandoffs, reResolveHandoffsForOwner, reResolveHandoffsForProject,
 } from '../src/lib/artifact-handoff-store'
+import { reconcileLegacyArtifactOwnership } from '../src/lib/artifact-owner-fallback'
 import { resolveArtifactOwner, type ArtifactInput } from '../src/lib/artifact-ownership'
 import { removeMember } from '../src/lib/auth'
 import { createHandoffFixture, type HandoffFixture } from './helpers/handoff-fixture'
@@ -232,11 +232,11 @@ describe('code-review regressions', () => {
   test('TC-MIG-003: a document with no ownership row is surfaced as repair_needed', async () => {
     await fx.addDocument('plan.md', '# Plan')
     expect((await listRepairNeededArtifacts(fx.projectId)).some((o) => o.artifactPath === 'plan.md')).toBe(false)
-    expect(await backfillRepairNeededOwnership(fx.projectId, fx.intentId)).toBeGreaterThanOrEqual(1)
+    expect(await reconcileLegacyArtifactOwnership(fx.projectId, fx.intentId)).toBeGreaterThanOrEqual(1)
     const row = (await listRepairNeededArtifacts(fx.projectId)).find((o) => o.artifactPath === 'plan.md')
     expect(row?.state).toBe('repair_needed')
     expect(row?.ownerUserId).toBeNull()
-    expect(await backfillRepairNeededOwnership(fx.projectId, fx.intentId)).toBe(0)
+    expect(await reconcileLegacyArtifactOwnership(fx.projectId, fx.intentId)).toBe(0)
   })
 
   test('TC-SEC-002: a project moved to another team re-resolves ineligible hand-offs', async () => {
