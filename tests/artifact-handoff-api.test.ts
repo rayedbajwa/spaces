@@ -337,6 +337,83 @@ describe('artifact ownership API', () => {
     expect(outsiderRes.status).toBe(403)
   })
 
+  test('TC-FBK-025: bulk assignment is authorized, atomic and audited', async () => {
+    const sql = getDb()
+    for (const [path, label] of [['research.md', 'Research'], ['data-model.md', 'Data model']] as const) {
+      const content = `# ${label}\n`
+      await sql`
+        INSERT INTO intent_documents (intent_id, path, kind, content, sha256, bytes, updated_by)
+        SELECT intent_id, ${path}, 'plan', ${content}, ${randomUUID()}, ${content.length}, 'agent'
+          FROM intents WHERE project_id = ${fx.projectC.projectId} AND dir_id = ${fx.projectC.dirId}
+        ON CONFLICT (intent_id, path) DO UPDATE SET content = EXCLUDED.content, updated_at = now()`
+    }
+
+    const ownerCookie = await fx.cookieFor(fx.users.owner, '')
+    const repairRes = await get(`/api/projects/${fx.projectC.slug}/artifacts/repair-needed`, ownerCookie)
+    expect(repairRes.status).toBe(200)
+    const repair = (await repairRes.json()) as { items: Array<{ ownershipId: string; artifactPath: string }> }
+    const paths = ['research.md', 'data-model.md']
+    const selected = repair.items.filter((item) => paths.includes(item.artifactPath))
+    expect(selected.map((item) => item.artifactPath).sort()).toEqual(paths.sort())
+    const ownershipIds = selected.map((item) => item.ownershipId)
+    expect(ownershipIds.every((id) => typeof id === 'string' && id.length > 0)).toBe(true)
+
+    // A plain member and a cross-org caller cannot write, even with valid ids.
+    const member = await post(`/api/projects/${fx.projectC.slug}/artifacts/owners/bulk`, await fx.cookieFor(fx.users.productOwner, ''), {
+      ownershipIds, userId: fx.users.admin, reason: 'member attempt',
+    })
+    expect(member.status).toBe(403)
+    const outsider = await post(`/api/projects/${fx.projectC.slug}/artifacts/owners/bulk`, await fx.cookieFor(fx.users.outsider, ''), {
+      ownershipIds, userId: fx.users.admin,
+    })
+    expect(outsider.status).toBe(403)
+    const ineligible = await post(`/api/projects/${fx.projectC.slug}/artifacts/owners/bulk`, ownerCookie, {
+      ownershipIds, userId: fx.users.outsider,
+    })
+    expect(ineligible.status).toBe(400)
+
+    // A mixed fresh/stale selection changes nothing.
+    const [alreadyOwned] = await sql<Array<{ ownershipId: string }>>`
+      SELECT ownership_id AS "ownershipId" FROM artifact_ownership
+       WHERE project_id = ${fx.projectC.projectId} AND artifact_path = 'delivery-report.md'`
+    const mixed = await post(`/api/projects/${fx.projectC.slug}/artifacts/owners/bulk`, ownerCookie, {
+      ownershipIds: [ownershipIds[0]!, alreadyOwned!.ownershipId], userId: fx.users.admin,
+    })
+    expect(mixed.status).toBe(409)
+    expect(((await mixed.json()) as { error: string }).error).toBe('selection_changed')
+    const [unchanged] = await sql<Array<{ state: string; ownerUserId: string | null }>>`
+      SELECT state, owner_user_id AS "ownerUserId" FROM artifact_ownership WHERE ownership_id = ${ownershipIds[0]}`
+    expect(unchanged).toMatchObject({ state: 'repair_needed', ownerUserId: null })
+
+    const ok = await post(`/api/projects/${fx.projectC.slug}/artifacts/owners/bulk`, ownerCookie, {
+      ownershipIds, userId: fx.users.admin, reason: 'bulk API coverage',
+    })
+    expect(ok.status).toBe(200)
+    const body = (await ok.json()) as { count: number; ownership: Array<{ state: string; source: string; ownerUserId: string }> }
+    expect(body.count).toBe(2)
+    expect(body.ownership.every((row) => row.state === 'owned' && row.source === 'explicit' && row.ownerUserId === fx.users.admin)).toBe(true)
+
+    const events = await sql<Array<{ action: string; actor: string; reason: string; bulk: string }>>`
+      SELECT action, actor_user_id AS actor, after_json->>'reason' AS reason, after_json->>'bulk' AS bulk
+        FROM artifact_handoff_events WHERE ownership_id IN ${sql(ownershipIds)} ORDER BY created_at`
+    expect(events.length).toBe(2)
+    expect(events.every((event) => event.action === 'reassigned' && event.actor === fx.users.owner && event.reason === 'bulk API coverage' && event.bulk === 'true')).toBe(true)
+
+    const afterRes = await get(`/api/projects/${fx.projectC.slug}/artifacts/repair-needed`, ownerCookie)
+    const after = (await afterRes.json()) as { items: Array<{ artifactPath: string }> }
+    expect(after.items.map((item) => item.artifactPath)).not.toContain('research.md')
+    expect(after.items.map((item) => item.artifactPath)).not.toContain('data-model.md')
+
+    // Repeating a stale selection is refused and writes no second audit row.
+    const repeat = await post(`/api/projects/${fx.projectC.slug}/artifacts/owners/bulk`, ownerCookie, {
+      ownershipIds, userId: fx.users.admin,
+    })
+    expect(repeat.status).toBe(409)
+    const [{ count }] = await sql<Array<{ count: number }>>`
+      SELECT count(*)::int AS count FROM artifact_handoff_events WHERE ownership_id IN ${sql(ownershipIds)}`
+    expect(count).toBe(2)
+  })
+
   test('N1: a malformed hand-off id is a 404, not a 500', async () => {
     const res = await post(`/api/projects/${fx.projectA.slug}/artifacts/${fx.dirId}/handoffs/not-a-uuid/decision`, await fx.cookieFor(fx.users.productOwner, ''), { outcome: 'approve', feedback: '' })
     expect(res.status).toBe(404)

@@ -96,7 +96,7 @@ import { IntentActionRefused, changeIntentDocuments, getIntentDetail, currentInt
 import {
   decideHandoff, emitHandoffFeedback, getHandoff, getHandoffHistory, listArtifactHandoffsForRun,
   listArtifactOwnership, listDecisionsForHandoffs, listIntentHandoffs, listOwnerQueue,
-  listRepairNeededArtifacts, reassignArtifactOwner,
+  listRepairNeededArtifacts, reassignArtifactOwner, bulkReassignArtifactOwners,
 } from './lib/artifact-handoff-store'
 import { notifyHandoffDecision } from './lib/artifact-handoff-notify'
 import { reconcileLegacyArtifactOwnership } from './lib/artifact-owner-fallback'
@@ -1855,6 +1855,7 @@ async function route(req: Request): Promise<Response> {
       }
     }
     return sendJson(200, { items: rows.map((o) => ({
+      ownershipId: o.ownershipId,
       artifactPath: o.artifactPath, label: o.artifactLabel ?? o.artifactPath,
       stage: artifactStageFor(o.artifactPath, ARTIFACT_STAGE_FALLBACK), reason: 'no eligible owner', createdAt: o.createdAt,
       intentId: o.intentId ? intentDirs.get(o.intentId) ?? null : null,
@@ -1900,6 +1901,39 @@ async function route(req: Request): Promise<Response> {
     const result = await reassignArtifactOwner({ projectId: project.projectId, ownershipId: ownership.ownershipId, newOwnerUserId: body.userId, actorUserId: auth.user.userId, reason: body.reason ?? null })
     if (!result.ok) return sendJson(result.reason === 'ineligible_owner' ? 400 : 404, { error: result.reason })
     return sendJson(200, { ownership: result.ownership })
+  }
+
+  // Assign one eligible owner to several missing-owner artifacts atomically
+  // (team owner/admin only). The client sends ownership ids from the
+  // repair-needed list; all ids must still be repair_needed or nothing changes.
+  if (method === 'POST' && /^\/api\/projects\/[^/]+\/artifacts\/owners\/bulk$/.test(url.pathname)) {
+    const projectNamespace = url.pathname.split('/')[3]!
+    const project = await import('./lib/project-registry').then((m) => m.getProjectBySlug(projectNamespace))
+    if (!project) return sendJson(404, { error: 'Project not found.' })
+    const denied = requireProjectRole(project, 'admin', 'Only team owners or admins can reassign artifact owners.'); if (denied) return denied
+    if (!auth) return sendJson(403, { error: 'not_authorized' })
+    const body = await readJson<{ ownershipIds?: string[]; userId?: string; reason?: string }>(req)
+    if (!Array.isArray(body.ownershipIds) || body.ownershipIds.length === 0 || !body.userId?.trim()) {
+      return sendJson(400, { error: 'ownershipIds and userId are required.' })
+    }
+    if (!UUID_RE.test(body.userId) || body.ownershipIds.some((id) => typeof id !== 'string' || !UUID_RE.test(id))) {
+      return sendJson(400, { error: 'ineligible_owner' })
+    }
+    const result = await bulkReassignArtifactOwners({
+      projectId: project.projectId,
+      ownershipIds: body.ownershipIds,
+      newOwnerUserId: body.userId,
+      actorUserId: auth.user.userId,
+      reason: body.reason ?? null,
+    })
+    if (!result.ok) {
+      if (result.reason === 'ineligible_owner') return sendJson(400, { error: result.reason })
+      return sendJson(409, {
+        error: 'selection_changed',
+        message: 'One or more selected artifacts are no longer missing an owner. Refresh the list and try again.',
+      })
+    }
+    return sendJson(200, { count: result.ownership.length, ownership: result.ownership })
   }
 
   // The ordered audit history of one hand-off.

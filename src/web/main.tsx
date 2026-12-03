@@ -21,7 +21,7 @@ import { IntentViewer } from './intent-viewer'
 
 /** 016-owner-fallback: the board's artifact-ownership panel — needs-owner list, hand-offs and assignment. */
 type HandoffQueueItem = { handoffId: string; stage: string; artifactPath: string; artifactLabel: string | null; state: string }
-type RepairItem = { artifactPath: string; label: string; stage: string; intentId?: string | null; teamId?: string | null }
+type RepairItem = { ownershipId: string; artifactPath: string; label: string; stage: string; intentId?: string | null; teamId?: string | null }
 
 function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; onOpenIntent?: (intentId: string) => void }) {
   const [queue, setQueue] = useState<HandoffQueueItem[]>([])
@@ -30,6 +30,8 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
   const [query, setQuery] = useState('')
   const [stageFilter, setStageFilter] = useState('all')
   const [assigning, setAssigning] = useState<RepairItem | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(() => new Set())
+  const [bulkAssigning, setBulkAssigning] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
 
   const load = useCallback(async () => {
@@ -42,6 +44,16 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
   }, [namespace])
 
   useEffect(() => { void load() }, [load])
+
+  // Drop selections for artifacts that were assigned or disappeared after a
+  // refresh; never leave a hidden row selected.
+  useEffect(() => {
+    const available = new Set(repair.map((item) => item.ownershipId))
+    setSelected((current) => {
+      const next = new Set([...current].filter((id) => available.has(id)))
+      return next.size === current.size ? current : next
+    })
+  }, [repair])
 
   const refresh = async () => {
     setRefreshing(true)
@@ -66,6 +78,29 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
     for (const item of filtered) groups.set(item.stage, [...(groups.get(item.stage) ?? []), item])
     return [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
   }, [filtered])
+
+  const allFilteredSelected = filtered.length > 0 && filtered.every((item) => selected.has(item.ownershipId))
+  const selectedTargets = repair.filter((item) => selected.has(item.ownershipId))
+
+  const toggleSelected = (ownershipId: string) => {
+    setSelected((current) => {
+      const next = new Set(current)
+      if (next.has(ownershipId)) next.delete(ownershipId)
+      else next.add(ownershipId)
+      return next
+    })
+  }
+
+  const toggleFiltered = () => {
+    setSelected((current) => {
+      const next = new Set(current)
+      for (const item of filtered) {
+        if (allFilteredSelected) next.delete(item.ownershipId)
+        else next.add(item.ownershipId)
+      }
+      return next
+    })
+  }
 
   if (queue.length === 0 && repair.length === 0) return null
 
@@ -117,12 +152,41 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
                 </select>
               </div>
 
+              <div className="owner-attention-bulk">
+                <label className="owner-bulk-select">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all filtered artifacts"
+                    checked={allFilteredSelected}
+                    disabled={filtered.length === 0}
+                    onChange={toggleFiltered}
+                  />
+                  Select all{filtered.length !== repair.length ? ' matching' : ''}
+                </label>
+                <span className="owner-bulk-count">{selected.size} selected</span>
+                <button
+                  type="button"
+                  className="secondary-button owner-bulk-assign"
+                  disabled={selected.size === 0}
+                  onClick={() => setBulkAssigning(true)}
+                >
+                  Assign owner{selected.size > 0 ? ` (${selected.size})` : ''}
+                </button>
+              </div>
+
               <div className="owner-attention-groups">
                 {grouped.map(([stage, items]) => (
                   <div className="owner-attention-group" key={stage}>
                     <h4><span className="owner-stage-pill">{stage}</span><span className="owner-group-count">{items.length}</span></h4>
                     {items.map((item) => (
                       <div className="owner-attention-row" key={`${item.intentId ?? ''}-${item.artifactPath}`}>
+                        <input
+                          type="checkbox"
+                          className="owner-row-check"
+                          aria-label={`Select ${item.label}`}
+                          checked={selected.has(item.ownershipId)}
+                          onChange={() => toggleSelected(item.ownershipId)}
+                        />
                         <div className="owner-row-main">
                           <strong title={item.label}>{item.label}</strong>
                           <small title={item.artifactPath}>{item.artifactPath}</small>
@@ -175,12 +239,21 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
           onDone={() => { setAssigning(null); void load() }}
         />
       )}
+
+      {bulkAssigning && selectedTargets.length > 0 && (
+        <BulkOwnerAssignDialog
+          projectNamespace={namespace}
+          targets={selectedTargets.map((item) => ({ ownershipId: item.ownershipId, path: item.artifactPath, label: item.label }))}
+          onClose={() => setBulkAssigning(false)}
+          onDone={() => { setBulkAssigning(false); setSelected(new Set()); void load() }}
+        />
+      )}
     </div>
   )
 }
 
 import { LogText } from './log-text'
-import { OwnerAssignDialog } from './owner-assignment'
+import { BulkOwnerAssignDialog, OwnerAssignDialog } from './owner-assignment'
 import { RunErrorDetail, runErrorLine, runErrorMarkdown } from './provider-error-view'
 import { composeChoiceAnswer, composeRecommendationList, parseAgentQuestion, parseRecommendations } from './agent-choices'
 import { AgentChoicePicker, OTHER_CHOICE, RecommendationChecklist } from './agent-choice-picker'

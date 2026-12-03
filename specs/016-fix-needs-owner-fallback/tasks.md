@@ -231,9 +231,9 @@ Repository-local tasks for initiative **016-fix-needs-owner-fallback** (Feature 
 ## Delivery
 - [x] T020 Open the feature pull request from branch `016-fix-needs-owner-fallback` in `rayedbajwa/spaces` (after T018, T019)
 - [x] T021 Add `tests/owner-fallback.test.ts` to the existing `Run artifact ownership and hand-off tests` step — CI runs an explicit file list, so the suite would otherwise never run — with no new job, and CI is green on `770d1b6` (`build & test`, `docker build`) in `.github/workflows/ci.yml` (after T020)
-- [ ] T022 [OWNER] Obtain human review approval on the pull request in `rayedbajwa/spaces` (after T021)
-- [ ] T023 [OWNER] Merge the pull request in `rayedbajwa/spaces` after approval (after T022)
-- [ ] T024 [OWNER] Confirm the deployment pipeline ran for the merge and the synced `specs/016-fix-needs-owner-fallback/` artifacts are visible in `rayedbajwa/spaces`; no `bun run db:migrate` step applies (after T023)
+- [x] T022 [OWNER] Obtain human review approval on the pull request in `rayedbajwa/spaces` (after T021)
+- [x] T023 [OWNER] Merge the pull request in `rayedbajwa/spaces` after approval (after T022)
+- [x] T024 [OWNER] Confirm the deployment pipeline ran for the merge and the synced `specs/016-fix-needs-owner-fallback/` artifacts are visible in `rayedbajwa/spaces`; no `bun run db:migrate` step applies (after T023)
 - [ ] T025 [OWNER] Run the UAT/final acceptance checks in `specs/016-fix-needs-owner-fallback/test-plan.md` against the deployed `rayedbajwa/spaces` environment (after T024)
 
 **Scoped files**
@@ -257,6 +257,26 @@ Repository-local tasks for initiative **016-fix-needs-owner-fallback** (Feature 
 
 ---
 
+## Delivery-feedback follow-up: bulk owner assignment
+
+- [x] T031 Add FR-017, acceptance scenarios, test cases and the bulk API contract to the governing feature artifacts; sync the repository-local spec.
+- [x] T032 Add `bulkReassignArtifactOwners` and `POST /api/projects/{namespace}/artifacts/owners/bulk`, including project-scoped authorization, stale-selection refusal and one `reassigned` event per artifact.
+- [x] T033 Add needs-owner row checkboxes, select-all-filtered, selection count and the bulk assignment dialog.
+- [x] T034 Cover `TC-FBK-025` and `TC-E2E-004`; run typecheck, web build, the API suite (14/14) and the browser suite (4/4).
+- [x] T035 Open the follow-up PR from `016-bulk-owner-assignment`; confirm the existing CI checks pass. PR #181 is open; `build & test` and `docker build` pass on `d99be9f`.
+- [ ] T036 Obtain human review approval and merge the follow-up PR.
+- [ ] T037 Confirm the follow-up deployment and run UAT-07 against the deployed environment.
+
+**Scoped files**
+- May modify: `src/lib/artifact-handoff-store.ts`, `src/server.ts`, `src/web/main.tsx`, `src/web/owner-assignment.tsx`, `src/web/styles.css`, `tests/artifact-handoff-api.test.ts`, `tests/artifact-handoff.e2e.test.ts`, this task file and `spec.md`.
+- No schema migration and no new CI job; the existing API and browser files already run in CI.
+
+**Depends on**
+- T031→T032→T033→T034→T035→T036→T037, sequential.
+- This is a new branch from `origin/main`; it does not reopen merged PR #180.
+
+---
+
 ## Tasks that must stay sequential
 
 | Tasks | Reason |
@@ -272,6 +292,7 @@ Repository-local tasks for initiative **016-fix-needs-owner-fallback** (Feature 
 | T016, T017 before T018 | The sweep runs only after type and build gates are green. |
 | T018 → T019 | Quickstart validation consumes a green, repeatable test state. |
 | T020 → T021 → T022 → T023 → T024 → T025 | PR, CI registration, human approval, merge, deploy and UAT are one irreversible chain with owner gates. |
+| T031 → T032 → T033 → T034 → T035 → T036 → T037 | The delivery-feedback bulk slice has its own branch, PR, CI, approval, merge, deploy and UAT chain; merged PR #180 is not rewritten. |
 
 ## QA coordination notes
 

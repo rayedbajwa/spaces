@@ -167,6 +167,7 @@ regression test is required for this fix, not optional.
 | FR-010 | Acceptable test evidence | Automated regression test covering the above and passing in the standard suite |
 | FR-011 | Edge case (unattributable run) | No cross-intent attribution; artifact remains listed |
 | FR-012 | Acceptable test evidence | Automatic attribution event recorded with reason and before/after; decision and access unchanged |
+| FR-017 | Addendum scenarios #5, #6 | Atomic bulk selection, owner/admin authorization, per-artifact audit, stale-selection refusal |
 ## Addendum: Needs-owner UI/UX (owner feedback, implement stage)
 
 Added after the code fix was reviewed, on direct owner feedback: *"fix the UI as
@@ -196,6 +197,13 @@ covers the surfaces that present it.
   and a new read-only `owner-candidates` response lists the owning team's
   members and whether the caller may change an owner. The write remains
   owner/admin-only and audited.
+- **FR-017**: A team owner or admin MUST be able to select multiple artifacts
+  in the needs-owner list and assign one eligible active team member to all of
+  them in one action. The bulk write MUST be project-scoped, atomic, and limited
+  to rows that are still `repair_needed`: a stale or mixed selection changes
+  nothing and asks the caller to refresh. Each changed artifact MUST retain its
+  own `reassigned` audit event, and the operation MUST NOT change team
+  membership, roles, or project access.
 
 ### Acceptance scenarios
 
@@ -213,6 +221,17 @@ covers the surfaces that present it.
 4. **Given** a document from a decided stage, **When** its intent is viewed,
    **Then** its badge reads **Owner fallback** and explains the automatic
    attribution on hover (FR-015).
+5. **Given** a team owner viewing several artifacts that need an owner, **When**
+   they select the artifacts, choose **Assign owner**, and pick one team member,
+   **Then** all selected artifacts leave the list, the count drops by the
+   selected number, and each artifact records the new owner and its own
+   `reassigned` audit event (FR-017).
+6. **Given** a selection containing an artifact that has already been assigned
+   or removed, **When** the bulk write is submitted, **Then** the request is
+   refused as a changed selection and no artifact in that request changes
+   (FR-017). A plain team member cannot perform the write (FR-016, FR-017).
 
 Evidence: `evidence/ui-check.ts` (seed + local server), the browser run against
-`PORT=3369` recorded in `evidence/*.png`, and `TC-FBK-024` for the API surface.
+`PORT=3369` recorded in `evidence/*.png`, `TC-FBK-024` for the single-assignment
+API surface, `TC-FBK-025` for the atomic/authorized/audited bulk API, and
+`TC-E2E-004` for browser bulk assignment.
