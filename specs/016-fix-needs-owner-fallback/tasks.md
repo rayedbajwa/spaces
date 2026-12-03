@@ -267,7 +267,7 @@ Repository-local tasks for initiative **016-fix-needs-owner-fallback** (Feature 
 - [ ] T036 Obtain human review approval and merge the follow-up PR.
 - [ ] T037 Confirm the follow-up deployment and run UAT-07 against the deployed environment.
 - [x] T038 Fix select-all/filtered semantics, clear hidden selections on filter change, disable rows with stale ownership metadata, bypass HTTP cache for the repair read, align the master checkbox, and add `TC-E2E-005`.
-- [ ] T039 Open the selection-fix PR from `016-fix-bulk-owner-selection`; confirm the existing CI checks pass.
+- [x] T039 Open the selection-fix PR from `016-fix-bulk-owner-selection`; confirm the existing CI checks pass. PR #182 is open; `build & test` and `docker build` pass on `b0c8946`.
 - [ ] T040 Merge the selection fix after approval, confirm deployment, and verify the UAT-07 filter/stale-metadata scenarios.
 
 **Scoped files**
