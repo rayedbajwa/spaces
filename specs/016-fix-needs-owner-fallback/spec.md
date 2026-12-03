@@ -203,7 +203,11 @@ covers the surfaces that present it.
   to rows that are still `repair_needed`: a stale or mixed selection changes
   nothing and asks the caller to refresh. Each changed artifact MUST retain its
   own `reassigned` audit event, and the operation MUST NOT change team
-  membership, roles, or project access.
+  membership, roles, or project access. Select-all MUST apply only to the
+  currently filtered, selectable rows, and changing the filter MUST clear any
+  selection that would otherwise become hidden. A row missing its ownership
+  identifier MUST remain visible but MUST NOT be selectable until a refresh
+  supplies the identifier, so stale metadata can never fail a bulk request.
 
 ### Acceptance scenarios
 
@@ -230,6 +234,11 @@ covers the surfaces that present it.
    or removed, **When** the bulk write is submitted, **Then** the request is
    refused as a changed selection and no artifact in that request changes
    (FR-017). A plain team member cannot perform the write (FR-016, FR-017).
+7. **Given** a filtered needs-owner list and a row whose ownership identifier is
+   missing from a stale response, **When** the user selects all, **Then** only
+   the visible, identifiable rows are selected; changing the filter clears the
+   selection, and the stale row stays visible but disabled until refresh
+   (FR-017).
 
 Evidence: `evidence/ui-check.ts` (seed + local server), the browser run against
 `PORT=3369` recorded in `evidence/*.png`, `TC-FBK-024` for the single-assignment
