@@ -539,6 +539,77 @@ export async function reassignArtifactOwner(input: {
   return result
 }
 
+/**
+ * Assign several missing-owner artifacts to one eligible team member in a
+ * single transaction. The selection must still be entirely `repair_needed`;
+ * a stale or mixed selection changes nothing. One audit event is written per
+ * artifact, matching the single-artifact reassignment contract.
+ */
+export async function bulkReassignArtifactOwners(input: {
+  projectId: string
+  ownershipIds: string[]
+  newOwnerUserId: string
+  actorUserId: string
+  reason?: string | null
+}): Promise<
+  | { ok: true; ownership: ArtifactOwnershipRow[] }
+  | { ok: false; reason: 'not_found' | 'not_missing_owner' | 'ineligible_owner' }
+> {
+  const ownershipIds = [...new Set(input.ownershipIds)]
+  if (ownershipIds.length === 0) return { ok: false, reason: 'not_found' }
+  const db = getDb()
+  const result = await db.begin(async (tx) => {
+    const rows = await tx<Array<ArtifactOwnershipRow & { teamId: string | null }>>`
+      SELECT ${tx.unsafe(OWNERSHIP_COLS)}, p.team_id AS "teamId"
+        FROM artifact_ownership o
+        LEFT JOIN users u ON u.user_id = o.owner_user_id
+        JOIN projects p ON p.project_id = o.project_id
+       WHERE o.project_id = ${input.projectId}
+         AND o.ownership_id IN ${tx(ownershipIds)}
+       ORDER BY o.ownership_id
+       FOR UPDATE OF o`
+    if (rows.length !== ownershipIds.length) return { ok: false as const, reason: 'not_found' as const }
+    if (rows.some((row) => row.state !== 'repair_needed')) {
+      return { ok: false as const, reason: 'not_missing_owner' as const }
+    }
+    const teamId = rows[0]?.teamId
+    if (!teamId) return { ok: false as const, reason: 'ineligible_owner' as const }
+    const [member] = await tx<Array<{ userId: string }>>`
+      SELECT user_id AS "userId" FROM team_members
+       WHERE team_id = ${teamId} AND user_id = ${input.newOwnerUserId}`
+    if (!member) return { ok: false as const, reason: 'ineligible_owner' as const }
+
+    await tx`
+      UPDATE artifact_ownership
+         SET owner_user_id = ${input.newOwnerUserId}, state = 'owned', source = 'explicit',
+             resolved_at = now(), updated_at = now()
+       WHERE project_id = ${input.projectId} AND ownership_id IN ${tx(ownershipIds)}`
+    await tx`
+      UPDATE artifact_handoffs SET owner_user_id = ${input.newOwnerUserId}, fallback = false
+       WHERE ownership_id IN ${tx(ownershipIds)} AND state = 'pending'`
+    for (const row of rows) {
+      await writeHandoffEvent(tx, {
+        projectId: input.projectId, ownershipId: row.ownershipId,
+        actorUserId: input.actorUserId, actorLabel: `person:${input.actorUserId}`, action: 'reassigned',
+        before: { ownerUserId: row.ownerUserId, state: row.state },
+        after: { ownerUserId: input.newOwnerUserId, reason: input.reason ?? null, bulk: true },
+      })
+    }
+    const ownership = await tx<Array<ArtifactOwnershipRow>>`
+      SELECT ${tx.unsafe(OWNERSHIP_COLS)}
+        FROM artifact_ownership o LEFT JOIN users u ON u.user_id = o.owner_user_id
+       WHERE o.project_id = ${input.projectId} AND o.ownership_id IN ${tx(ownershipIds)}
+       ORDER BY o.ownership_id`
+    return { ok: true as const, ownership }
+  })
+  if (result.ok) {
+    const { renotifyOwnership } = await import('./artifact-handoff-notify')
+    await Promise.all(result.ownership.map((row) =>
+      renotifyOwnership(input.projectId, row.ownershipId).catch(() => undefined)))
+  }
+  return result
+}
+
 /** Re-resolve outstanding hand-offs whose owner lost eligibility; never leave an ineligible owner. */
 export async function reResolveHandoffsForOwner(input: { projectId: string; userId: string }): Promise<number> {
   return reResolveIneligible(input.projectId, input.userId)

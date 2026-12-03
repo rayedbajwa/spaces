@@ -2,13 +2,13 @@ import { useEffect, useMemo, useState } from 'react'
 import { json } from './auth'
 
 /**
- * Owner assignment for one artifact (016-owner-fallback UI).
+ * Owner assignment for one artifact or a selected set of artifacts
+ * (016-owner-fallback UI, including delivery-feedback bulk assignment).
  *
- * Replaces the old `window.prompt('New owner user id?')` flow: the dialog lists
- * the active members of the project's owning team, searches them, and records an
- * optional reason with the change. Authorization is unchanged — the server still
- * requires a team owner/admin for the write and refuses everyone else; the
- * dialog simply explains that before offering the form.
+ * The dialog lists active members of the project's owning team, searches them,
+ * and records an optional reason with the change. Authorization is unchanged —
+ * the server still requires a team owner/admin for the write and refuses
+ * everyone else; the dialog simply explains that before offering the form.
  */
 
 export interface OwnerCandidate {
@@ -18,21 +18,29 @@ export interface OwnerCandidate {
   role: string
 }
 
+export interface OwnerAssignmentTarget {
+  ownershipId?: string
+  intentId?: string | null
+  path: string
+  label?: string | null
+}
+
 interface CandidateResponse {
   teamId: string | null
   canManage: boolean
   members: OwnerCandidate[]
 }
 
-export function OwnerAssignDialog(input: {
+interface DialogCoreProps {
   projectNamespace: string
-  intentId: string
-  path: string
-  label?: string | null
+  mode: 'single' | 'bulk'
+  targets: OwnerAssignmentTarget[]
   currentOwnerName?: string | null
   onClose: () => void
   onDone: () => void
-}) {
+}
+
+function OwnerAssignmentDialog(input: DialogCoreProps) {
   const [members, setMembers] = useState<OwnerCandidate[]>([])
   const [canManage, setCanManage] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -64,14 +72,33 @@ export function OwnerAssignDialog(input: {
       member.name.toLowerCase().includes(needle) || member.email.toLowerCase().includes(needle) || member.role.includes(needle))
   }, [members, query])
 
+  const single = input.mode === 'single' ? input.targets[0] : null
+  const title = single ? (single.label?.trim() || single.path) : `${input.targets.length} artifacts`
+  const pathSummary = single
+    ? single.path
+    : `${input.targets.slice(0, 3).map((target) => target.path).join(', ')}${input.targets.length > 3 ? `, +${input.targets.length - 3} more` : ''}`
+
   const submit = async () => {
     if (!selected) return
     setBusy(true); setError('')
     try {
-      await json(`/api/projects/${input.projectNamespace}/artifacts/${encodeURIComponent(input.intentId)}/owner`, {
-        method: 'POST',
-        body: JSON.stringify({ path: input.path, userId: selected, reason: reason.trim() || undefined }),
-      })
+      if (input.mode === 'bulk') {
+        const ownershipIds = input.targets.map((target) => target.ownershipId)
+        if (ownershipIds.length === 0 || ownershipIds.some((id) => !id)) {
+          throw new Error('The selected artifacts are missing their ownership identifiers. Refresh and try again.')
+        }
+        await json(`/api/projects/${input.projectNamespace}/artifacts/owners/bulk`, {
+          method: 'POST',
+          body: JSON.stringify({ ownershipIds, userId: selected, reason: reason.trim() || undefined }),
+        })
+      } else {
+        const target = input.targets[0]
+        if (!target?.intentId) throw new Error('This artifact has no intent to assign.')
+        await json(`/api/projects/${input.projectNamespace}/artifacts/${encodeURIComponent(target.intentId)}/owner`, {
+          method: 'POST',
+          body: JSON.stringify({ path: target.path, userId: selected, reason: reason.trim() || undefined }),
+        })
+      }
       input.onDone()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -80,7 +107,6 @@ export function OwnerAssignDialog(input: {
     }
   }
 
-  const title = input.label?.trim() || input.path
   return (
     <div className="modal-overlay owner-assign-overlay" role="presentation" onClick={input.onClose}>
       <div
@@ -92,15 +118,15 @@ export function OwnerAssignDialog(input: {
       >
         <header className="owner-assign-head">
           <div>
-            <p className="owner-assign-eyebrow">Artifact ownership</p>
+            <p className="owner-assign-eyebrow">{input.mode === 'bulk' ? 'Bulk artifact ownership' : 'Artifact ownership'}</p>
             <h2 id="owner-assign-title">Set an owner for {title}</h2>
-            <p className="owner-assign-path">{input.path}</p>
+            <p className="owner-assign-path">{pathSummary}</p>
           </div>
           <button type="button" className="ghost-button owner-assign-close" aria-label="Close" onClick={input.onClose}>✕</button>
         </header>
 
         <p className="owner-assign-note">
-          The owner is the person accountable for this artifact. Pick an active member of the project&rsquo;s team.
+          The owner is the person accountable for {input.mode === 'bulk' ? 'these artifacts' : 'this artifact'}. Pick an active member of the project&rsquo;s team.
           Assigning an owner does not grant project access, and the change is recorded in the audit history.
           {input.currentOwnerName ? <> Current owner: <strong>{input.currentOwnerName}</strong>.</> : null}
         </p>
@@ -164,11 +190,49 @@ export function OwnerAssignDialog(input: {
           <button type="button" className="ghost-button" onClick={input.onClose} disabled={busy}>Cancel</button>
           {canManage && (
             <button type="button" className="primary-button" onClick={() => void submit()} disabled={!selected || busy}>
-              {busy ? 'Saving…' : 'Set owner'}
+              {busy ? 'Saving…' : input.mode === 'bulk' ? `Set owner for ${input.targets.length}` : 'Set owner'}
             </button>
           )}
         </footer>
       </div>
     </div>
+  )
+}
+
+export function OwnerAssignDialog(input: {
+  projectNamespace: string
+  intentId: string
+  path: string
+  label?: string | null
+  currentOwnerName?: string | null
+  onClose: () => void
+  onDone: () => void
+}) {
+  return (
+    <OwnerAssignmentDialog
+      projectNamespace={input.projectNamespace}
+      mode="single"
+      targets={[{ intentId: input.intentId, path: input.path, label: input.label }]}
+      currentOwnerName={input.currentOwnerName}
+      onClose={input.onClose}
+      onDone={input.onDone}
+    />
+  )
+}
+
+export function BulkOwnerAssignDialog(input: {
+  projectNamespace: string
+  targets: Array<OwnerAssignmentTarget & { ownershipId: string }>
+  onClose: () => void
+  onDone: () => void
+}) {
+  return (
+    <OwnerAssignmentDialog
+      projectNamespace={input.projectNamespace}
+      mode="bulk"
+      targets={input.targets}
+      onClose={input.onClose}
+      onDone={input.onDone}
+    />
   )
 }

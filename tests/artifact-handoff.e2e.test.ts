@@ -121,6 +121,72 @@ describe('artifact hand-off viewer (Playwright)', () => {
     }
   })
 
+  test('TC-E2E-004: a team owner bulk-assigns selected missing owners', async () => {
+    const sql = getDb()
+    const docs = [
+      { path: 'bulk-one.md', label: 'Bulk one' },
+      { path: 'bulk-two.md', label: 'Bulk two' },
+    ]
+    for (const doc of docs) {
+      const version = await fx.addDocument(doc.path, `# ${doc.label}\n`)
+      await sql`
+        INSERT INTO artifact_ownership
+          (ownership_id, project_id, org_id, intent_id, artifact_kind, artifact_path,
+           artifact_version, artifact_label, owner_user_id, source, state, resolved_at, updated_at)
+        VALUES
+          (${randomUUID()}, ${fx.projectId}, ${fx.orgId}, ${fx.intentId}, 'document', ${doc.path},
+           ${version}, ${doc.label}, NULL, NULL, 'repair_needed', NULL, now())
+        ON CONFLICT (intent_id, artifact_kind, artifact_path) WHERE intent_id IS NOT NULL DO UPDATE
+          SET owner_user_id = NULL, source = NULL, state = 'repair_needed', resolved_at = NULL, updated_at = now()`
+    }
+
+    const ownerToken = (await createSession(fx.users.owner, new Request('http://127.0.0.1/api/me'), fx.teamId)).token
+    const ownerContext = await browser.newContext()
+    await ownerContext.addCookies([{ name: SESSION_COOKIE, value: ownerToken, url: server.baseUrl }])
+    const page = await ownerContext.newPage()
+    try {
+      await page.goto(`${server.baseUrl}/spaces/${encodeURIComponent(fx.projectCode ?? fx.projectSlug)}`, { waitUntil: 'domcontentloaded' })
+      await page.waitForFunction(() => !!document.querySelector('.project-page'), null, { timeout: 60_000 })
+      const panel = page.locator('.owner-attention')
+      await panel.waitFor({ state: 'visible', timeout: 60_000 })
+      await panel.locator('.owner-attention-toggle').evaluate((element) => (element as HTMLElement).click())
+      await panel.locator('.owner-attention-panel').waitFor({ state: 'visible', timeout: 30_000 })
+      for (const [index, label] of ['Bulk one', 'Bulk two'].entries()) {
+        const row = panel.locator('.owner-attention-row').filter({ hasText: label })
+        await row.locator('input[type=checkbox]').evaluate((element) => (element as HTMLInputElement).click())
+        await page.waitForFunction((expected) => document.querySelector('.owner-bulk-count')?.textContent === `${expected} selected`, index + 1)
+      }
+      expect(await panel.locator('.owner-bulk-count').textContent()).toBe('2 selected')
+      await panel.locator('.owner-bulk-assign').evaluate((element) => (element as HTMLElement).click())
+
+      const dialog = page.locator('.owner-assign')
+      await dialog.waitFor({ state: 'visible', timeout: 30_000 })
+      expect(await dialog.locator('#owner-assign-title').textContent()).toContain('2 artifacts')
+      await dialog.locator('.owner-assign-member').filter({ hasText: 'Product Owner' }).click()
+      await dialog.getByRole('button', { name: /Set owner for 2/ }).click()
+      await dialog.waitFor({ state: 'detached', timeout: 30_000 })
+      await page.waitForFunction(() => {
+        const rows = [...document.querySelectorAll('.owner-attention-row')].map((row) => row.textContent ?? '')
+        return !rows.some((text) => text.includes('Bulk one') || text.includes('Bulk two'))
+      }, null, { timeout: 30_000 })
+
+      const rows = await sql<Array<{ state: string; source: string; ownerUserId: string }>>`
+        SELECT state, source, owner_user_id AS "ownerUserId" FROM artifact_ownership
+         WHERE project_id = ${fx.projectId} AND artifact_path IN ('bulk-one.md', 'bulk-two.md')`
+      expect(rows.length).toBe(2)
+      expect(rows.every((row) => row.state === 'owned' && row.source === 'explicit' && row.ownerUserId === fx.users.productOwner)).toBe(true)
+      const [{ count }] = await sql<Array<{ count: number }>>`
+        SELECT count(*)::int AS count FROM artifact_handoff_events e
+          JOIN artifact_ownership o ON o.ownership_id = e.ownership_id
+         WHERE o.project_id = ${fx.projectId} AND o.artifact_path IN ('bulk-one.md', 'bulk-two.md')
+           AND e.action = 'reassigned' AND e.actor_user_id = ${fx.users.owner}`
+      expect(count).toBe(2)
+    } finally {
+      await page.close()
+      await ownerContext.close()
+    }
+  })
+
   test('TC-E2E-003: the board shows a needs-an-owner item and clears it once resolved', async () => {
     const sql = getDb()
     // With no active Owner left, a stage with no explicit assignee resolves to
