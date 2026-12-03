@@ -3199,11 +3199,11 @@ blockquote.approval-summary { white-space: pre-wrap; }
 .owner-attention-tools { display: flex; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
 .owner-attention-search { flex: 1 1 auto; min-width: 0; }
 .owner-attention-tools select { flex: 0 0 auto; max-width: 42%; }
-.owner-attention-bulk { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); font-size: 12px; }
-.owner-bulk-select { display: inline-flex; align-items: center; gap: 7px; color: var(--text-muted); cursor: pointer; }
-.owner-bulk-select input, .owner-row-check { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
-.owner-bulk-count { color: var(--text-subtle); }
-.owner-bulk-assign { margin-left: auto; }
+.owner-attention-bulk { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--border); font-size: 12px; }
+.owner-bulk-select { display: inline-flex; align-items: center; gap: 7px; margin: 0; color: var(--text-muted); cursor: pointer; white-space: nowrap; }
+.owner-bulk-select input, .owner-row-check { flex: 0 0 15px; width: 15px; height: 15px; min-width: 15px; margin: 0; padding: 0; accent-color: var(--accent); }
+.owner-bulk-count { min-width: 0; color: var(--text-subtle); }
+.owner-bulk-assign { justify-self: end; }
 
 .owner-attention-groups { overflow: auto; padding: 4px 8px 10px; }
 .owner-attention-group h4 {
@@ -3264,7 +3264,7 @@ blockquote.approval-summary { white-space: pre-wrap; }
 @media (max-width: 700px) {
   .owner-attention-panel { position: fixed; left: 10px; right: 10px; top: 70px; width: auto; max-height: calc(100vh - 90px); }
   .owner-attention-row { grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 6px; }
-  .owner-attention-bulk { flex-wrap: wrap; }
-  .owner-bulk-assign { margin-left: 0; }
+  .owner-attention-bulk { grid-template-columns: auto minmax(0, 1fr); }
+  .owner-bulk-assign { grid-column: 1 / -1; justify-self: start; }
   .owner-row-open { display: none; }
 }

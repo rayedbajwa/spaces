@@ -23,6 +23,13 @@ import { IntentViewer } from './intent-viewer'
 type HandoffQueueItem = { handoffId: string; stage: string; artifactPath: string; artifactLabel: string | null; state: string }
 type RepairItem = { ownershipId: string; artifactPath: string; label: string; stage: string; intentId?: string | null; teamId?: string | null }
 
+// The server supplies this for every repair row. Treat a missing value as
+// non-selectable stale metadata (for example a response cached across a
+// deploy) instead of submitting it and failing the whole bulk request.
+function isSelectableRepairItem(item: RepairItem): boolean {
+  return typeof item.ownershipId === 'string' && item.ownershipId.length > 0
+}
+
 function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; onOpenIntent?: (intentId: string) => void }) {
   const [queue, setQueue] = useState<HandoffQueueItem[]>([])
   const [repair, setRepair] = useState<RepairItem[]>([])
@@ -37,7 +44,7 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
   const load = useCallback(async () => {
     const [q, r] = await Promise.all([
       getJson<{ items: HandoffQueueItem[] }>(`/api/projects/${namespace}/artifacts/handoffs`).catch(() => ({ items: [] })),
-      getJson<{ items: RepairItem[] }>(`/api/projects/${namespace}/artifacts/repair-needed`).catch(() => ({ items: [] })),
+      getJson<{ items: RepairItem[] }>(`/api/projects/${namespace}/artifacts/repair-needed`, { cache: 'no-store' }).catch(() => ({ items: [] })),
     ])
     setQueue(q.items)
     setRepair(r.items)
@@ -48,12 +55,17 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
   // Drop selections for artifacts that were assigned or disappeared after a
   // refresh; never leave a hidden row selected.
   useEffect(() => {
-    const available = new Set(repair.map((item) => item.ownershipId))
+    const available = new Set(repair.filter(isSelectableRepairItem).map((item) => item.ownershipId))
     setSelected((current) => {
       const next = new Set([...current].filter((id) => available.has(id)))
       return next.size === current.size ? current : next
     })
   }, [repair])
+
+  // A selection belongs to the filter that produced it. Changing the filter
+  // clears hidden selections so "select all" and assignment only ever act on
+  // the rows the user can currently see.
+  useEffect(() => { setSelected(new Set()) }, [query, stageFilter])
 
   const refresh = async () => {
     setRefreshing(true)
@@ -79,8 +91,10 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
     return [...groups.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
   }, [filtered])
 
-  const allFilteredSelected = filtered.length > 0 && filtered.every((item) => selected.has(item.ownershipId))
-  const selectedTargets = repair.filter((item) => selected.has(item.ownershipId))
+  const selectableFiltered = filtered.filter(isSelectableRepairItem)
+  const unavailableFiltered = filtered.length - selectableFiltered.length
+  const allFilteredSelected = selectableFiltered.length > 0 && selectableFiltered.every((item) => selected.has(item.ownershipId))
+  const selectedTargets = repair.filter((item) => isSelectableRepairItem(item) && selected.has(item.ownershipId))
 
   const toggleSelected = (ownershipId: string) => {
     setSelected((current) => {
@@ -94,7 +108,7 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
   const toggleFiltered = () => {
     setSelected((current) => {
       const next = new Set(current)
-      for (const item of filtered) {
+      for (const item of selectableFiltered) {
         if (allFilteredSelected) next.delete(item.ownershipId)
         else next.add(item.ownershipId)
       }
@@ -158,16 +172,18 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
                     type="checkbox"
                     aria-label="Select all filtered artifacts"
                     checked={allFilteredSelected}
-                    disabled={filtered.length === 0}
+                    disabled={selectableFiltered.length === 0}
                     onChange={toggleFiltered}
                   />
-                  Select all{filtered.length !== repair.length ? ' matching' : ''}
+                  Select all filtered{selectableFiltered.length !== repair.length ? ` (${selectableFiltered.length})` : ''}
                 </label>
-                <span className="owner-bulk-count">{selected.size} selected</span>
+                <span className="owner-bulk-count" aria-live="polite">
+                  {selected.size} selected{unavailableFiltered > 0 ? ` · ${unavailableFiltered} ${unavailableFiltered === 1 ? 'needs' : 'need'} refresh` : ''}
+                </span>
                 <button
                   type="button"
                   className="secondary-button owner-bulk-assign"
-                  disabled={selected.size === 0}
+                  disabled={selectedTargets.length === 0}
                   onClick={() => setBulkAssigning(true)}
                 >
                   Assign owner{selected.size > 0 ? ` (${selected.size})` : ''}
@@ -184,8 +200,10 @@ function ArtifactHandoffPanel({ namespace, onOpenIntent }: { namespace: string; 
                           type="checkbox"
                           className="owner-row-check"
                           aria-label={`Select ${item.label}`}
-                          checked={selected.has(item.ownershipId)}
-                          onChange={() => toggleSelected(item.ownershipId)}
+                          title={isSelectableRepairItem(item) ? undefined : 'Refresh this list to load assignment metadata'}
+                          disabled={!isSelectableRepairItem(item)}
+                          checked={isSelectableRepairItem(item) && selected.has(item.ownershipId)}
+                          onChange={() => { if (isSelectableRepairItem(item)) toggleSelected(item.ownershipId) }}
                         />
                         <div className="owner-row-main">
                           <strong title={item.label}>{item.label}</strong>
@@ -5402,8 +5420,8 @@ function buildGateReadiness(card: BoardCard, qaOverview: QAOverview | null): Gat
   ]
 }
 
-async function getJson<T>(url: string): Promise<T> {
-  const response = await fetch(url)
+async function getJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(url, init)
   if (response.status === 401) window.dispatchEvent(new Event('spaces:unauthenticated'))
   const data = (await response.json()) as T | { error: string }
   if (!response.ok && typeof data === 'object' && data && 'error' in data) {

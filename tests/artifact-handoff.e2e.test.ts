@@ -187,6 +187,104 @@ describe('artifact hand-off viewer (Playwright)', () => {
     }
   })
 
+  test('TC-E2E-005: select-all follows the filter and skips stale ownership metadata', async () => {
+    const sql = getDb()
+    const docs = [
+      { path: 'filter-alpha.md', label: 'Filter Alpha' },
+      { path: 'filter-beta.md', label: 'Filter Beta' },
+    ]
+    for (const doc of docs) {
+      const version = await fx.addDocument(doc.path, `# ${doc.label}\n`)
+      await sql`
+        INSERT INTO artifact_ownership
+          (ownership_id, project_id, org_id, intent_id, artifact_kind, artifact_path,
+           artifact_version, artifact_label, owner_user_id, source, state, resolved_at, updated_at)
+        VALUES
+          (${randomUUID()}, ${fx.projectId}, ${fx.orgId}, ${fx.intentId}, 'document', ${doc.path},
+           ${version}, ${doc.label}, NULL, NULL, 'repair_needed', NULL, now())
+        ON CONFLICT (intent_id, artifact_kind, artifact_path) WHERE intent_id IS NOT NULL DO UPDATE
+          SET owner_user_id = NULL, source = NULL, state = 'repair_needed', resolved_at = NULL, updated_at = now()`
+    }
+
+    const ownerToken = (await createSession(fx.users.owner, new Request('http://127.0.0.1/api/me'), fx.teamId)).token
+    const ownerContext = await browser.newContext()
+    await ownerContext.addCookies([{ name: SESSION_COOKIE, value: ownerToken, url: server.baseUrl }])
+    const page = await ownerContext.newPage()
+    try {
+      // Simulate a repair response cached across a deploy: one row has no
+      // ownership id. It must stay visible but must not enter a selection.
+      await page.route('**/api/projects/*/artifacts/repair-needed', async (route) => {
+        const response = await route.fetch()
+        const body = await response.json() as { items: Array<{ artifactPath: string; ownershipId?: string }> }
+        const stale = body.items.find((item) => item.artifactPath === 'filter-beta.md')
+        if (stale) delete stale.ownershipId
+        await route.fulfill({ response, json: body })
+      })
+      await page.goto(`${server.baseUrl}/spaces/${encodeURIComponent(fx.projectCode ?? fx.projectSlug)}`, { waitUntil: 'domcontentloaded' })
+      await page.waitForFunction(() => !!document.querySelector('.project-page'), null, { timeout: 60_000 })
+      const panel = page.locator('.owner-attention')
+      await panel.waitFor({ state: 'visible', timeout: 60_000 })
+      await panel.locator('.owner-attention-toggle').evaluate((element) => (element as HTMLElement).click())
+      await panel.locator('.owner-attention-panel').waitFor({ state: 'visible', timeout: 30_000 })
+
+      const betaRow = panel.locator('.owner-attention-row').filter({ hasText: 'Filter Beta' })
+      expect(await betaRow.locator('input[type=checkbox]').isDisabled()).toBe(true)
+      expect(await betaRow.locator('input[type=checkbox]').getAttribute('title')).toContain('Refresh')
+
+      // Filtering narrows the selection: selecting all takes only the one
+      // visible, valid row, never the stale or filtered-out row.
+      await panel.locator('.owner-attention-search').fill('Filter Alpha')
+      await page.waitForFunction(() => document.querySelectorAll('.owner-attention-groups .owner-attention-row').length === 1)
+      await panel.locator('.owner-bulk-select input').evaluate((element) => (element as HTMLInputElement).click())
+      await page.waitForFunction(() => document.querySelector('.owner-bulk-count')?.textContent === '1 selected')
+
+      // Changing the filter clears the old selection; the stale row remains
+      // visible but disabled, so it cannot trigger the old error.
+      await panel.locator('.owner-attention-search').fill('')
+      await page.waitForFunction(() => document.querySelector('.owner-bulk-count')?.textContent?.includes('0 selected') === true)
+      expect(await betaRow.locator('input[type=checkbox]').isChecked()).toBe(false)
+      expect((await panel.locator('.owner-bulk-count').textContent()) ?? '').toContain('1 needs refresh')
+
+      // The master checkbox lines up with the row checkboxes and is not pushed
+      // down by the global label margin.
+      const masterBox = await panel.locator('.owner-bulk-select input').boundingBox()
+      const rowBox = await panel.locator('.owner-row-check').first().boundingBox()
+      expect(masterBox).toBeTruthy()
+      expect(rowBox).toBeTruthy()
+      expect(Math.abs(masterBox!.x - rowBox!.x)).toBeLessThanOrEqual(1)
+      expect(await panel.locator('.owner-bulk-select').evaluate((element) => getComputedStyle(element).marginBottom)).toBe('0px')
+
+      // Once fresh metadata arrives, the same select-all action includes both
+      // filtered rows and the dialog opens with both ownership ids.
+      await page.unroute('**/api/projects/*/artifacts/repair-needed')
+      await panel.locator('.owner-attention-head-actions button').first().evaluate((element) => (element as HTMLElement).click())
+      await page.waitForFunction(() => {
+        const row = [...document.querySelectorAll('.owner-attention-row')].find((entry) => entry.textContent?.includes('Filter Beta'))
+        return row?.querySelector('input')?.disabled === false
+      }, null, { timeout: 30_000 })
+      await panel.locator('.owner-attention-search').fill('Filter')
+      await page.waitForFunction(() => document.querySelectorAll('.owner-attention-groups .owner-attention-row').length === 2)
+      await panel.locator('.owner-bulk-select input').evaluate((element) => (element as HTMLInputElement).click())
+      await page.waitForFunction(() => document.querySelector('.owner-bulk-count')?.textContent === '2 selected')
+      await panel.locator('.owner-bulk-assign').evaluate((element) => (element as HTMLElement).click())
+      const dialog = page.locator('.owner-assign')
+      await dialog.waitFor({ state: 'visible', timeout: 30_000 })
+      expect(await dialog.locator('#owner-assign-title').textContent()).toContain('2 artifacts')
+      await dialog.locator('.owner-assign-close').click()
+    } finally {
+      await page.close()
+      await ownerContext.close()
+      // Keep the fixture's later needs-owner count independent of this test.
+      await sql`DELETE FROM artifact_handoff_events WHERE ownership_id IN (
+        SELECT ownership_id FROM artifact_ownership
+         WHERE project_id = ${fx.projectId} AND artifact_path IN ('filter-alpha.md', 'filter-beta.md'))`
+      await sql`DELETE FROM artifact_ownership
+        WHERE project_id = ${fx.projectId} AND artifact_path IN ('filter-alpha.md', 'filter-beta.md')`
+      await sql`DELETE FROM intent_documents
+        WHERE intent_id = ${fx.intentId} AND path IN ('filter-alpha.md', 'filter-beta.md')`
+    }
+  })
+
   test('TC-E2E-003: the board shows a needs-an-owner item and clears it once resolved', async () => {
     const sql = getDb()
     // With no active Owner left, a stage with no explicit assignee resolves to
