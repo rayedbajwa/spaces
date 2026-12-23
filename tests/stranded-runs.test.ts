@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
 import { randomUUID } from 'node:crypto'
 import { closeDb, getDb } from '../src/lib/db'
-import { reapStrandedRuns } from '../src/lib/job-reaper'
+import { reapAbandonedJobs, reapStrandedRuns } from '../src/lib/job-reaper'
 
 /**
  * A run left 'running' with no job and no live worker (DEFA-1, 2026-10-13: a
@@ -90,5 +90,46 @@ describe('reapStrandedRuns', () => {
     const runId = await insertRun({ owner: null, startedAgo: '1 hour' })
     expect(await reapStrandedRuns({ projectId: randomUUID() })).toBe(0)
     expect((await runState(runId)).status).toBe('running')
+  })
+})
+
+describe("a person's answer survives a dead worker", () => {
+  const answer = { text: 'request changes: split the plan', pauseKind: 'review' }
+
+  /** A run whose answer job is held by a worker that no longer exists. */
+  async function deadAnswerJob(runStatus: 'queued' | 'running'): Promise<string> {
+    const runId = await insertRun({ owner: null, startedAgo: '1 hour' })
+    await sql`UPDATE pipeline_runs SET status = ${runStatus} WHERE run_id = ${runId}`
+    await sql`
+      INSERT INTO project_jobs (job_id, project_id, kind, payload_json, status, trigger_source, run_id, claimed_by, started_at)
+      VALUES (${randomUUID()}, ${projectId}, 'pipeline_run', ${sql.json({ runId, fromStage: 'deliver', answer })}, 'running', 'user', ${runId}, 'worker-gone', now() - interval '10 minutes')
+    `
+    return runId
+  }
+  const queuedPayload = async (runId: string) => (await runState(runId)).queued.map((j) => j.payload as Record<string, unknown>)
+
+  test('died while applying it: the new job carries it', async () => {
+    const runId = await deadAnswerJob('running')
+    await reapAbandonedJobs({ projectId })
+    expect(await queuedPayload(runId)).toEqual([{ runId, fromStage: 'deliver', answer }])
+  })
+
+  test('died before starting the run: the job goes back unchanged', async () => {
+    const runId = await deadAnswerJob('queued')
+    await reapAbandonedJobs({ projectId })
+    expect(await queuedPayload(runId)).toEqual([{ runId, fromStage: 'deliver', answer }])
+  })
+
+  test('already applied (a stage started since): it is not given a second time', async () => {
+    const runId = await deadAnswerJob('running')
+    await sql`INSERT INTO pipeline_events (run_id, kind, payload) VALUES (${runId}, 'stage_start', '{}'::jsonb)`
+    await reapAbandonedJobs({ projectId })
+    expect(await queuedPayload(runId)).toEqual([{ runId, fromStage: 'deliver' }])
+  })
+
+  test('two sweeps at once hand the run off once', async () => {
+    const runId = await deadAnswerJob('running')
+    await Promise.all([reapAbandonedJobs({ projectId }), reapAbandonedJobs({ projectId })])
+    expect(await queuedPayload(runId)).toHaveLength(1)
   })
 })

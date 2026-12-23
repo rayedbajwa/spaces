@@ -217,18 +217,21 @@ suite('dispatcher.claimNextJob concurrency', () => {
       runId,
       projectId,
       triggerSource: 'verify_loop',
+      fromStage: 'verify',
     })
 
     expect(retryCount).toBe(1)
     expect(jobId).toBeDefined()
 
     // Verify both sides of the transaction landed.
-    const [runRow] = await sql<Array<{ status: string; retryCount: number }>>`
-      SELECT status, retry_count AS "retryCount"
+    const [runRow] = await sql<Array<{ status: string; retryCount: number; stage: string | null }>>`
+      SELECT status, retry_count AS "retryCount", current_stage AS stage
         FROM pipeline_runs WHERE run_id = ${runId}
     `
     expect(runRow!.status).toBe('queued')
     expect(runRow!.retryCount).toBe(1)
+    // The retry continues at the stage that failed.
+    expect(runRow!.stage).toBe('verify')
 
     const [jobRow] = await sql<Array<{ status: string; runId: string }>>`
       SELECT status, run_id AS "runId"

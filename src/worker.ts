@@ -533,6 +533,7 @@ async function handleRunJob(runId: string, fromStage?: StageName, answer?: GateA
 
 async function finishCancelledRun(runId: string): Promise<void> {
   cancelledRuns.delete(runId)
+  pausedRuns.delete(runId)
   const engine = engines.get(runId)
   engines.delete(runId)
   await engine?.dispose().catch(() => undefined)
@@ -606,10 +607,12 @@ async function applyProgress(runId: string, progress: FlowProgress): Promise<voi
       await drainEvents(runId).catch(() => undefined)
       return
     }
-    // The engine does not expose its template while paused, so the gate opens at
-    // the first step; the stage name still identifies the gate.
+    // The run reached a person anyway: their answer decides what happens next, so
+    // an earlier pause request must not stop it again after they approve.
+    pausedRuns.delete(runId)
     const engine = engines.get(runId)
-    const stepIndex = 0
+    const steps = (await getRun(runId))?.templateJson?.steps ?? []
+    const stepIndex = Math.max(0, steps.findIndex((s) => s.stage === progress.stage))
     const gateId = await openGate({
       runId,
       stepIndex,
@@ -631,6 +634,7 @@ async function applyProgress(runId: string, progress: FlowProgress): Promise<voi
   }
 
   // completed
+  pausedRuns.delete(runId)
   await updateRunStatus(runId, {
     status: 'completed',
     currentStage: null,
@@ -696,6 +700,7 @@ async function handleEngineError(runId: string, error: unknown): Promise<void> {
     await enqueueJob({ projectId: run.projectId, kind: 'pipeline_run', triggerSource: 'api', payload: { runId, fromStage: failedStage, ...carry }, runId })
     return
   }
+  const pending = pendingAnswers.get(runId)
   pendingAnswers.delete(runId)
 
   if (retry && attempts < retry.max) {
@@ -720,6 +725,9 @@ async function handleEngineError(runId: string, error: unknown): Promise<void> {
         runId,
         projectId: run.projectId,
         triggerSource: 'verify_loop',
+        fromStage: failedStage,
+        // Still at the gate the answer was for: retry with it, so it is not lost.
+        ...(pending && pending.stage === failedStage ? { answer: pending.answer } : {}),
       })
     } else {
       // No projectId — can't enqueue a job. Just bump retry_count so the run
@@ -732,6 +740,8 @@ async function handleEngineError(runId: string, error: unknown): Promise<void> {
   }
 
   // Exhausted retries — dead letter. Keep the failed stage so "Rerun from <stage>" is possible.
+  // A pause request dies with the attempt: a rerun must not stop at its first stage.
+  pausedRuns.delete(runId)
   await updateRunStatus(runId, { status: 'error', errorMessage: message, currentStage: failedStage ?? null })
   await queueEvent(runId, retry ? 'dead_letter' : 'error', { message, attempts })
   void notifyProject(run?.projectId, { kind: 'run_failed', stage: failedStage, message })
@@ -911,6 +921,11 @@ async function main(): Promise<void> {
       pausedRuns.add(runId)
       workerLog.info('pause requested; run will stop at its next stage boundary', { runId })
     }
+  })
+
+  // The project was resumed before the run reached a stage boundary: keep going.
+  await sql.listen('run_unpause', (runId) => {
+    if (pausedRuns.delete(runId)) workerLog.info('pause request withdrawn; run continues', { runId })
   })
 
   // Cancellations (project archived): dispose the live engine for that run.
