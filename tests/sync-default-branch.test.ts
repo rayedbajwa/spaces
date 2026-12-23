@@ -4,7 +4,9 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
-mock.module('../src/lib/github-app-auth', () => ({ getGitHubActorToken: async () => 'test-token' }))
+// Only the token is faked; the module's git helpers stay real.
+const githubAppAuth = { ...(await import('../src/lib/github-app-auth')) }
+mock.module('../src/lib/github-app-auth', () => ({ ...githubAppAuth, getGitHubActorToken: async () => 'test-token' }))
 const { syncDefaultBranch } = await import('../src/lib/pull-requests')
 
 const dirs: string[] = []

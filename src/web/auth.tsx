@@ -32,8 +32,9 @@ export function navigate(path: string): void {
 
 export async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, { ...init, headers: { ...(init?.body ? { 'content-type': 'application/json' } : {}), ...(init?.headers ?? {}) } })
-  const data = (await response.json().catch(() => ({}))) as T & { error?: string }
-  if (!response.ok) throw new Error(data.error ?? `${response.status}`)
+  const data = (await response.json().catch(() => ({}))) as T & { error?: string; message?: string }
+  // `message` is the sentence for people when `error` is a code.
+  if (!response.ok) throw new Error(data.message ?? data.error ?? `${response.status}`)
   return data
 }
 

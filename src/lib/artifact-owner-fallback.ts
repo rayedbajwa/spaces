@@ -223,7 +223,11 @@ async function decidedStagesFor(projectId: string, intentId: string | null): Pro
   const db = getDb()
   const gateRows = await db<Array<{ intentId: string; stage: string | null; decisionId: string; decidedAt: Date | null }>>`
     SELECT i.intent_id AS "intentId",
-           (r.template_json->'steps'->g.step_index)->>'stage' AS stage,
+           -- The worker stores the stage name as the gate's prompt; its step_index
+           -- was always 0 before this was fixed, so the name wins when it is a step.
+           CASE WHEN r.template_json->'steps' @> jsonb_build_array(jsonb_build_object('stage', g.prompt))
+                THEN g.prompt
+                ELSE (r.template_json->'steps'->g.step_index)->>'stage' END AS stage,
            d.decision_id AS "decisionId", d.decided_at AS "decidedAt"
       FROM approval_decisions d
       JOIN pipeline_gates g ON g.gate_id = d.gate_id

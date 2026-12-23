@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { getDb } from '../src/lib/db'
 import { clearOwnerFallbackCache, reconcileLegacyArtifactOwnership } from '../src/lib/artifact-owner-fallback'
 import {
-  decideHandoff, listArtifactOwnership, listRepairNeededArtifacts, reassignArtifactOwner,
+  decideHandoff, getHandoff, listArtifactOwnership, listRepairNeededArtifacts, reassignArtifactOwner,
   recordStageHandoffs, type HandoffOutcome,
 } from '../src/lib/artifact-handoff-store'
 import { ARTIFACT_STAGE_FALLBACK, artifactStageFor, type ResolvedArtifactOwner } from '../src/lib/artifact-ownership'
+import { enqueueJob, forceKillJob } from '../src/lib/dispatcher'
 import { createRun, openGate } from '../src/lib/run-store'
 import type { FlowOptions } from '../src/lib/aidlc'
 import type { PipelineTemplate } from '../src/lib/pipeline-template'
@@ -373,3 +374,34 @@ async function reconciliationWroteNothingElse(ownershipId: string): Promise<bool
      WHERE h.ownership_id = ${ownershipId}`
   return handoffs!.n === 0 && deliveries!.n === 0
 }
+describe('gates as the worker records them', () => {
+  test('a decision counts for the stage the gate names, not for the first step', async () => {
+    await fx.addDocument('spec.md', '# Spec\n')
+    await fx.addDocument('plan.md', '# Plan\n')
+    const sql = getDb()
+    await sql`UPDATE pipeline_runs SET template_json = ${sql.json({ steps: [{ id: 's', stage: 'specify' }, { id: 'p', stage: 'plan' }] } as never)} WHERE run_id = ${fx.runId}`
+    // Gates stored before the worker recorded the real step: index 0, stage name as the prompt.
+    const gateId = await openGate({ runId: fx.runId, stepIndex: 0, kind: 'review', prompt: 'plan' })
+    await sql`INSERT INTO approval_decisions (decision_id, gate_id, run_id, outcome, decided_by) VALUES (${randomUUID()}, ${gateId}, ${fx.runId}, 'approve', ${fx.users.owner})`
+    await reconcileLegacyArtifactOwnership(fx.projectId)
+    expect(await ownershipOf('plan.md')).toMatchObject({ state: 'owned', source: 'owner-fallback' })
+    expect(await listedNeedsOwner()).toEqual(['spec.md'])
+  })
+})
+
+describe('force kill', () => {
+  test("closes the run's hand-offs, as cancelling does", async () => {
+    const record = await repairNeededDocument('spec.md', 'specify')
+    const job = await enqueueJob({ projectId: fx.projectId, kind: 'pipeline_run', triggerSource: 'api', payload: { runId: fx.runId }, runId: fx.runId })
+    await forceKillJob(fx.projectId, job.jobId, 'sam@acme.io')
+    expect((await getHandoff(record.handoffId))?.state).toBe('closed')
+  })
+
+  test('leaves the hand-offs of a run that had already finished', async () => {
+    const record = await repairNeededDocument('spec.md', 'specify')
+    const job = await enqueueJob({ projectId: fx.projectId, kind: 'pipeline_run', triggerSource: 'api', payload: { runId: fx.runId }, runId: fx.runId })
+    await getDb()`UPDATE pipeline_runs SET status = 'completed' WHERE run_id = ${fx.runId}`
+    await forceKillJob(fx.projectId, job.jobId, 'sam@acme.io')
+    expect((await getHandoff(record.handoffId))?.state).toBe('pending')
+  })
+})

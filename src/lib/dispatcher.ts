@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Sql, TransactionSql } from 'postgres'
+import { invalidateApprovalRequestsForRunTx } from './approval-store'
+import { closeHandoffsForRunTx } from './artifact-handoff-store'
 import { getDb } from './db'
 
 export type JobKind = 'pipeline_run' | 'task_run' | 'workstream_run' | 'verify_fix' | 'webhook'
@@ -96,6 +98,10 @@ export async function retryRunAndEnqueue(input: {
   runId: string
   projectId: string
   triggerSource: TriggerSource
+  /** The stage that failed; the retry continues there instead of guessing from disk. */
+  fromStage?: string
+  /** A person's answer the failed attempt had not applied yet. */
+  answer?: unknown
 }): Promise<{ retryCount: number; jobId: string }> {
   const sql = getDb()
   return await sql.begin(async (tx) => {
@@ -104,7 +110,7 @@ export async function retryRunAndEnqueue(input: {
          SET retry_count = retry_count + 1,
              status = 'queued',
              error_message = NULL,
-             current_stage = NULL
+             current_stage = ${input.fromStage ?? null}
        WHERE run_id = ${input.runId}
        RETURNING retry_count AS "retryCount"
     `
@@ -117,7 +123,11 @@ export async function retryRunAndEnqueue(input: {
         status, trigger_source, run_id
       ) VALUES (
         ${jobId}, ${input.projectId}, 'pipeline_run',
-        ${tx.json({ runId: input.runId } as never)},
+        ${tx.json({
+          runId: input.runId,
+          ...(input.fromStage ? { fromStage: input.fromStage } : {}),
+          ...(input.answer ? { answer: input.answer } : {}),
+        } as never)},
         0, 'queued', ${input.triggerSource}, ${input.runId}
       )
     `
@@ -298,9 +308,11 @@ export async function completeJob(jobId: string): Promise<void> {
   await sql`UPDATE project_jobs SET status = 'completed', ended_at = now() WHERE job_id = ${jobId} AND status IN ('claimed', 'running')`
 }
 
-export async function failJob(jobId: string, error: string): Promise<void> {
-  const sql = getDb()
-  await sql`UPDATE project_jobs SET status = 'error', ended_at = now(), error_message = ${error} WHERE job_id = ${jobId} AND status IN ('claimed', 'running')`
+/** True when this call closed the job; false when it had already ended. */
+export async function failJob(jobId: string, error: string, executor?: Sql | TransactionSql): Promise<boolean> {
+  const sql = executor ?? getDb()
+  const closed = await sql`UPDATE project_jobs SET status = 'error', ended_at = now(), error_message = ${error} WHERE job_id = ${jobId} AND status IN ('claimed', 'running')`
+  return closed.count > 0
 }
 
 export async function cancelJob(jobId: string): Promise<void> {
@@ -455,9 +467,15 @@ export async function forceKillJob(projectId: string, jobId: string, by: string)
     await tx`UPDATE project_jobs SET status = 'cancelled', ended_at = now(), error_message = ${reason} WHERE job_id = ${jobId} AND status IN ('queued', 'claimed', 'running')`
     if (job.runId) {
       await tx`UPDATE project_jobs SET status = 'cancelled', ended_at = now(), error_message = ${reason} WHERE run_id = ${job.runId} AND status IN ('queued', 'claimed', 'running')`
-      await tx`UPDATE pipeline_runs SET status = 'cancelled', error_message = ${reason}, pause_kind = NULL, owning_worker_id = NULL, updated_at = now() WHERE run_id = ${job.runId} AND status IN ('queued', 'running', 'paused')`
+      const cancelled = await tx`UPDATE pipeline_runs SET status = 'cancelled', error_message = ${reason}, pause_kind = NULL, owning_worker_id = NULL, updated_at = now() WHERE run_id = ${job.runId} AND status IN ('queued', 'running', 'paused')`
       await tx`UPDATE pipeline_gates SET status = 'resolved', response = 'cancelled', resolved_at = now() WHERE run_id = ${job.runId} AND status = 'open'`
       await tx`INSERT INTO pipeline_events (run_id, kind, payload) VALUES (${job.runId}, 'cancelled', ${tx.json({ by, reason, forced: true } as never)})`
+      // As for any cancelled run: no approval link or hand-off may outlive it. A
+      // run that had already finished keeps its hand-offs; they still need an owner's decision.
+      if (cancelled.count > 0) {
+        await invalidateApprovalRequestsForRunTx(tx, job.runId)
+        await closeHandoffsForRunTx(tx, job.runId, reason)
+      }
     }
     return [...new Set(holders.map((h) => h.claimedBy))]
   })

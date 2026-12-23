@@ -28,6 +28,27 @@ export interface ReapOptions {
   selfWorkerId?: string
 }
 
+/**
+ * The answer a job carried, when its worker died before applying it: the run is
+ * still at the stage the answer was for and no stage has started since. Dropping
+ * it would resume the run past the gate as if nobody had asked for changes;
+ * repeating an applied one would answer a later gate with it.
+ */
+async function unappliedAnswer(jobId: string, stage: string | null): Promise<{ answer?: unknown }> {
+  if (!stage) return {}
+  const [job] = await getDb()<Array<{ answer: unknown }>>`
+    SELECT j.payload_json->'answer' AS answer
+      FROM project_jobs j
+     WHERE j.job_id = ${jobId}
+       AND j.payload_json->>'fromStage' = ${stage}
+       AND NOT EXISTS (
+         SELECT 1 FROM pipeline_events e
+          WHERE e.run_id = j.run_id AND e.kind = 'stage_start' AND e.created_at >= COALESCE(j.started_at, j.created_at)
+       )
+  `
+  return job?.answer ? { answer: job.answer } : {}
+}
+
 /** Close jobs whose worker stopped heartbeating and re-queue their runs. Returns how many were closed. */
 export async function reapAbandonedJobs(options: ReapOptions = {}): Promise<number> {
   const sql = getDb()
@@ -47,16 +68,33 @@ export async function reapAbandonedJobs(options: ReapOptions = {}): Promise<numb
   let closed = 0
   for (const job of abandoned) {
     if (options.selfWorkerId && job.claimedBy === options.selfWorkerId) continue
-    await failJob(job.jobId, `Worker ${job.claimedBy ?? '(unknown)'} stopped heartbeating; job closed and run handed off.`)
+    // The web server and the workers sweep at the same time: only the one that
+    // closes the job hands its run off. A run the worker never started is still
+    // 'queued': its job goes back as it was, with the answer it may carry.
+    const reason = `Worker ${job.claimedBy ?? '(unknown)'} stopped heartbeating; job closed and run handed off.`
+    const run = job.runId ? await getRun(job.runId) : undefined
+    const won = await sql.begin(async (tx) => {
+      if (!(await failJob(job.jobId, reason, tx))) return false
+      if (run?.status === 'queued') {
+        await tx`
+          INSERT INTO project_jobs (job_id, project_id, kind, payload_json, priority, status, trigger_source, run_id)
+          SELECT gen_random_uuid(), j.project_id, j.kind, j.payload_json, j.priority, 'queued', 'reaper', j.run_id
+            FROM project_jobs j JOIN pipeline_runs r ON r.run_id = j.run_id AND r.status = 'queued'
+           WHERE j.job_id = ${job.jobId}
+             AND NOT EXISTS (SELECT 1 FROM project_jobs o WHERE o.run_id = j.run_id AND o.status IN ('queued','claimed','running'))
+        `
+      }
+      return true
+    })
+    if (!won) continue
     closed += 1
-    if (!job.runId) continue
-    const run = await getRun(job.runId)
-    if (!run || run.status !== 'running') continue
+    if (!job.runId || run?.status !== 'running') continue
     const stage = (run.currentStage as StageName | null) ?? null
+    const answer = await unappliedAnswer(job.jobId, stage)
     const note = `Worker ${job.claimedBy ?? '(unknown)'} died during stage ${stage ?? 'start'}; re-queued from that stage.`
     await requeueRunFromStage(job.runId, stage, note)
     await appendEvent({ runId: job.runId, kind: 'requeued', payload: { fromStage: stage, reason: note, deadWorker: job.claimedBy } })
-    await enqueueJob({ projectId: job.projectId, kind: 'pipeline_run', triggerSource: 'api', payload: { runId: job.runId, fromStage: stage ?? undefined }, runId: job.runId })
+    await enqueueJob({ projectId: job.projectId, kind: 'pipeline_run', triggerSource: 'api', payload: { runId: job.runId, fromStage: stage ?? undefined, ...answer }, runId: job.runId })
     reaperLog.info('handed off a run from a dead worker', { runId: job.runId, deadWorker: job.claimedBy, stage })
   }
   if (closed > 0) reaperLog.info('closed abandoned jobs', { count: closed, projectId })
@@ -73,8 +111,9 @@ export async function reapAbandonedJobs(options: ReapOptions = {}): Promise<numb
 export async function reapStrandedRuns(options: ReapOptions = {}): Promise<number> {
   const sql = getDb()
   const projectId = options.projectId ?? null
-  const stranded = await sql<Array<{ runId: string; projectId: string; stage: string | null }>>`
-    SELECT r.run_id AS "runId", r.project_id AS "projectId", r.current_stage AS stage
+  const stranded = await sql<Array<{ runId: string; projectId: string; stage: string | null; lastJobId: string | null }>>`
+    SELECT r.run_id AS "runId", r.project_id AS "projectId", r.current_stage AS stage,
+           (SELECT j.job_id FROM project_jobs j WHERE j.run_id = r.run_id ORDER BY j.created_at DESC LIMIT 1) AS "lastJobId"
       FROM pipeline_runs r
       LEFT JOIN workers w ON w.worker_id = r.owning_worker_id
      WHERE r.status = 'running'
@@ -90,10 +129,11 @@ export async function reapStrandedRuns(options: ReapOptions = {}): Promise<numbe
 
   for (const run of stranded) {
     const stage = (run.stage as StageName | null) ?? null
+    const answer = run.lastJobId ? await unappliedAnswer(run.lastJobId, stage) : {}
     const note = `Run was left running with no worker during stage ${stage ?? 'start'}; re-queued from that stage.`
     await requeueRunFromStage(run.runId, stage, note)
     await appendEvent({ runId: run.runId, kind: 'requeued', payload: { fromStage: stage, reason: note, stranded: true } })
-    await enqueueJob({ projectId: run.projectId, kind: 'pipeline_run', triggerSource: 'reaper', payload: { runId: run.runId, fromStage: stage ?? undefined }, runId: run.runId })
+    await enqueueJob({ projectId: run.projectId, kind: 'pipeline_run', triggerSource: 'reaper', payload: { runId: run.runId, fromStage: stage ?? undefined, ...answer }, runId: run.runId })
     reaperLog.info('re-queued a run left running with no worker', { runId: run.runId, stage })
   }
   return stranded.length

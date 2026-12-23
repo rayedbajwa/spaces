@@ -12,7 +12,7 @@ import {
   deleteOAuthApp,
 } from '../src/lib/oauth-apps'
 import { verifyFigmaToken } from '../src/lib/figma-tools'
-import { applySchema, vectorSearchAvailable } from '../src/lib/db'
+import { applySchema, vectorSearchAvailable, getDb } from '../src/lib/db'
 import { getDefaultOrgId } from '../src/lib/orgs'
 
 describe('Figma Integration API & Credential Sealing', () => {
@@ -131,7 +131,9 @@ describe('Figma Integration API & Credential Sealing', () => {
     test('re-applying schema migration executes cleanly', async () => {
       await expect(applySchema()).resolves.toBeUndefined()
       const hasVector = await vectorSearchAvailable()
-      expect(hasVector).toBe(true)
+      // pgvector is optional: the schema applies either way, and says which it got.
+      const [extension] = await getDb()`SELECT 1 FROM pg_extension WHERE extname = 'vector'`
+      expect(hasVector).toBe(Boolean(extension))
     })
   })
 

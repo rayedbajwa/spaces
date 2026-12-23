@@ -94,7 +94,7 @@ import { findOpenPullRequests, type OpenPullRequestLink } from './lib/delivery'
 import { featureTitle, listFeatures, retitleSpec } from './lib/features'
 import { IntentActionRefused, changeIntentDocuments, getIntentDetail, currentIntentDirId, ensureIntentsSynced, getIntentDocument, hasIntentRecords, isIntentDeleted, listDocumentIndex, listIntentSummaries, listIntents, markIntentDeleted, projectActiveIntent, readIntentDocument, setActiveIntent } from './lib/intent-store'
 import {
-  decideHandoff, emitHandoffFeedback, getHandoff, getHandoffHistory, listArtifactHandoffsForRun,
+  closeHandoffsForRunTx, decideHandoff, emitHandoffFeedback, getHandoff, getHandoffHistory, listArtifactHandoffsForRun,
   listArtifactOwnership, listDecisionsForHandoffs, listIntentHandoffs, listOwnerQueue,
   listRepairNeededArtifacts, reassignArtifactOwner, bulkReassignArtifactOwners,
 } from './lib/artifact-handoff-store'
@@ -1286,6 +1286,10 @@ async function route(req: Request): Promise<Response> {
       await requeueRunFromStage(runId, currentStage, 'Resumed by a user.')
       await enqueueJob({ projectId, kind: 'pipeline_run', triggerSource: 'user', payload: { runId, ...(currentStage ? { fromStage: currentStage } : {}) }, runId })
     }
+    // Runs still finishing the stage they were asked to pause after: withdraw the
+    // request, or they would stop at the boundary of a project that is running.
+    const stillRunning = await sql<Array<{ runId: string }>>`SELECT run_id AS "runId" FROM pipeline_runs WHERE (project_namespace = ${project.slug} OR project_id = ${projectId}) AND status = 'running'`
+    for (const { runId } of stillRunning) await sql`SELECT pg_notify('run_unpause', ${runId})`
     // Held jobs need no re-insert; wake the dispatchers so they claim them now.
     await sql`SELECT pg_notify('project_job', ${projectId})`
     serverLog.info('project resumed', { slug: project.slug, by: auth?.user.email ?? 'local', resumedRuns: pausedRuns.length })
@@ -3800,6 +3804,7 @@ async function route(req: Request): Promise<Response> {
         // FR-012: cancelling a run invalidates every outstanding approval link
         // so a stale personal link can never resolve the gate afterwards.
         await invalidateApprovalRequestsForRunTx(tx, runId)
+        await closeHandoffsForRunTx(tx, runId, 'Cancelled by a user')
       })
       await sql`SELECT pg_notify('run_cancel', ${runId})`
     }
