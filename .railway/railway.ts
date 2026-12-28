@@ -9,8 +9,8 @@ export const partial = "spaces";
 export default defineRailway(() => {
   const spaces = service("spaces", {
     source: github("rayedbajwa/spaces", { branch: "main", checkSuites: false }),
-    // Which Dockerfile is set by the RAILWAY_DOCKERFILE_PATH variable (Dockerfile.web).
-    build: { buildEnvironment: "V3", builder: "DOCKERFILE" },
+    // The RAILWAY_DOCKERFILE_PATH variable (Dockerfile.web) makes Railway build with that file.
+    build: { buildEnvironment: "V3" },
     start: "bun run src/standalone.ts",
     healthcheck: "/health",
     healthcheckTimeout: 120,
