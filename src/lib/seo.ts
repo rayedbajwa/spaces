@@ -69,6 +69,36 @@ export function withAnalytics(html: string, manual = false, id = process.env.GA_
   return html.replace('<head>', () => `<head><script defer src="/consent.js" data-id="${id}" data-privacy="/privacy"${manual ? ' data-manual' : ''}></script>`)
 }
 
+/** Screens by the first part of their address. Invites and approval links are left out, so they are not counted. */
+const SCREENS = { '': 'board', spaces: 'project', teams: 'team', organization: 'organization', integrations: 'integrations', intake: 'intake', outbound: 'outbound' }
+
+/** The page that counts the app's screens. It has to be at another address, so that Google's script can't read a workspace. */
+function counterUrl(app: string, counter: string): string {
+  try {
+    const url = new URL(counter)
+    return url.protocol === 'https:' && url.origin !== app && !/["'<>]/.test(url.href) ? url.href : ''
+  } catch { return '' }
+}
+
+/** Asks a signed-in person whether their screens may be counted, by name only. */
+export function withScreenCounts(html: string, app: string, counter = process.env.ANALYTICS_COUNTER ?? ''): string {
+  const url = counterUrl(app, counter)
+  if (!url) return html
+  return html.replace('<head>', () => `<head><script defer src="/consent.js" data-frame="${url}" data-privacy="/privacy" data-screens='${JSON.stringify(SCREENS)}'></script>`)
+}
+
+/** The hidden page behind ANALYTICS_COUNTER, which only `app` may embed. */
+export function counterPage(app: string, id = process.env.GA_MEASUREMENT_ID ?? '', counter = process.env.ANALYTICS_COUNTER ?? ''): Response {
+  if (!counterUrl(app, counter) || !/^G-[A-Z0-9]{4,20}$/.test(id)) return new Response('Not found', { status: 404 })
+  return new Response(`<!doctype html><meta name="robots" content="noindex"><title>Visit counter</title><script src="/count.js" data-id="${id}" data-app="${app}"></script>`, {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'referrer-policy': 'no-referrer',
+      'content-security-policy': `default-src 'none'; script-src 'self' https://www.googletagmanager.com; connect-src https://*.google-analytics.com https://*.analytics.google.com https://www.googletagmanager.com; img-src https://*.google-analytics.com https://www.googletagmanager.com; base-uri 'none'; form-action 'none'; frame-ancestors ${app}`,
+    },
+  })
+}
+
 function jsonLd(origin: string): string {
   const data = {
     '@context': 'https://schema.org',

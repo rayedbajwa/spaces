@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { landingHtml, llmsTxt, robotsTxt, sitemapXml, withAnalytics } from '../src/lib/seo'
+import { landingHtml, llmsTxt, robotsTxt, sitemapXml, withAnalytics, withScreenCounts, counterPage } from '../src/lib/seo'
 
 const SHELL = '<html><head><title>Spaces</title></head><body><div id="root"></div></body></html>'
 
@@ -35,5 +35,20 @@ describe('analytics', () => {
     for (const id of ['', 'UA-1-2', 'G-abc1234', 'G-ABC"><script>']) expect(withAnalytics(SHELL, false, id)).toBe(SHELL)
     expect(withAnalytics(SHELL, false, 'G-ABC1234567')).toContain('data-id="G-ABC1234567" data-privacy="/privacy"></script>')
     expect(withAnalytics(SHELL, true, 'G-ABC1234567')).toContain('data-id="G-ABC1234567" data-privacy="/privacy" data-manual></script>')
+  })
+})
+
+describe('counting app screens', () => {
+  const app = 'https://spaces.test', counter = 'https://count.spaces.test/count'
+  test('only through a page at another address', () => {
+    for (const bad of ['', 'nonsense', 'http://count.spaces.test/count', `${app}/count`]) {
+      expect(withScreenCounts('<head></head>', app, bad)).toBe('<head></head>')
+      expect(counterPage(app, 'G-ABC1234567', bad).status).toBe(404)
+    }
+    expect(withScreenCounts('<head></head>', app, counter)).toContain(`data-frame="${counter}"`)
+  })
+  test('the page can be embedded by the app only', () => {
+    expect(counterPage(app, 'G-ABC1234567', counter).headers.get('content-security-policy')).toContain(`frame-ancestors ${app}`)
+    expect(counterPage(app, '', counter).status).toBe(404)
   })
 })
