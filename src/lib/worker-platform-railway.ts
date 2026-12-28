@@ -146,7 +146,7 @@ export function railwayPlatform(config: RailwayWorkerConfig, gql?: GraphQL): Wor
       await removeDeployTriggers(serviceId)
       await call(
         `mutation serviceInstanceUpdate($serviceId: String!, $environmentId: String!, $input: ServiceInstanceUpdateInput!) { serviceInstanceUpdate(serviceId: $serviceId, environmentId: $environmentId, input: $input) }`,
-        // Railway ignores railway.json for services created through the API: without
+        // .railway/railway.ts covers the web service only: without
         // these it builds with Railpack (no Chromium, psql or gosu) and starts only
         // the server, so no job process ever runs.
         { ...env, input: { sleepApplication: true, numReplicas: 1, healthcheckPath: '/health', healthcheckTimeout: 300, dockerfilePath: 'Dockerfile', startCommand: 'bun run src/standalone.ts' } },

@@ -113,8 +113,10 @@ flowchart LR
     ```
 
     `PUBLIC_URL` is required here: workers reference it for OAuth callbacks and
-    links. `railway.json` sets the start command (`bun run src/standalone.ts`),
-    the `/health` check and the restart policy.
+    links. `Dockerfile.web` starts the server (`bun run src/standalone.ts`). Under
+    *Settings* → *Deploy*, set the healthcheck path to `/health` and its timeout
+    to 120 seconds. (`.railway/railway.ts` holds these settings for the hosted
+    service at spacesos.dev; you don't need it.)
 5. **Generate a domain** (*Settings* → *Networking*), or add a custom one.
    Railway terminates TLS.
 6. **Open the URL**, register the first account (it becomes owner and super
