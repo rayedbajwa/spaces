@@ -96,7 +96,7 @@ function page(opts: { title: string; description: string; path: string; image?: 
 </head><body>
 <header><a href="/">Spaces</a><nav><a href="/blog">Blog</a><a href="https://rayedbajwa.github.io/spaces/">Docs</a><a href="https://github.com/rayedbajwa/spaces">GitHub</a></nav></header>
 <main>${opts.body}</main>
-<footer>Spaces is the AI software factory for your team: specs go in, reviewed and tested pull requests come out. <a href="https://github.com/rayedbajwa/spaces">Star it on GitHub</a>.</footer>
+<footer>Spaces is the AI software factory for your team: specs go in, reviewed and tested pull requests come out. <a href="https://github.com/rayedbajwa/spaces">Star it on GitHub</a>. <a href="/privacy">Privacy</a> <button type="button" data-cookie-choices hidden>Cookie choices</button></footer>
 </body></html>`
 }
 

@@ -34,6 +34,8 @@ export async function ensureFrontendBuilt(): Promise<void> {
     throw new Error(`Frontend build failed:\n${messages}`)
   }
 
+  await copyFile(join(webDir, 'consent.js'), join(publicDir, 'consent.js'))
+
   await mkdir(join(publicDir, 'screenshots'), { recursive: true })
   for (const name of LANDING_SCREENSHOTS) {
     await copyFile(join(screenshotsDir, name), join(publicDir, 'screenshots', name))

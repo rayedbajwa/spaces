@@ -1447,7 +1447,8 @@ textarea {
 
 .landing-footer { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; padding: 48px 0 32px; color: var(--text-subtle); font-size: 12px; }
 .landing-footer-links { display: flex; gap: 16px; }
-.landing-footer-links a { color: var(--text-muted); }
+.landing-footer-links a, .landing-footer-links button { color: var(--text-muted); }
+.landing-footer-links button { padding: 0; border: 0; background: none; font: inherit; text-decoration: underline; cursor: pointer; }
 
 /* Waitlist (landing-waitlist.tsx), in the closing card while registration is by invitation. */
 .landing-waitlist { max-width: 560px; margin: 28px auto 0; padding-top: 28px; border-top: 1px solid var(--border); scroll-margin-top: 80px; }
