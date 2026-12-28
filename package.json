@@ -83,6 +83,7 @@
     "@types/bun": "^1.4.0",
     "@types/react": "^18.3.24",
     "@types/react-dom": "^18.3.7",
+    "railway": "^3.26.0",
     "typescript": "^5.9.2"
   }
 }

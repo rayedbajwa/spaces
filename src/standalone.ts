@@ -7,7 +7,7 @@
  * both as child processes of one service, forwards shutdown signals, and
  * exits when either child dies so the platform restarts the whole service.
  *
- *   bun run src/standalone.ts        (railway.json uses this start command)
+ *   bun run src/standalone.ts        (.railway/railway.ts uses this start command)
  *
  * SPACES_ROLE (specs/014-project-workers) picks what runs: `all` (default) the
  * server and the supervisor; `web` the server only (no workspace disk);

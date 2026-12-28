@@ -178,7 +178,7 @@ A worker's first build takes a few minutes. After that, an update rebuilds only 
 
 The web service runs no agents, so it uses `Dockerfile.web`: 675 MB instead of 2.5 GB, with no Chromium, Docker CLI or psql. On Railway, set `RAILWAY_DOCKERFILE_PATH=Dockerfile.web` on the web service only.
 
-Spaces sets each worker's build and start explicitly: `dockerfilePath: Dockerfile` and `startCommand: bun run src/standalone.ts`. Railway doesn't apply `railway.json` to services created through its API, so without these a worker builds with Railpack (no Chromium, psql or gosu) and starts only the server, and its job process never runs.
+Spaces sets each worker's build and start explicitly: `dockerfilePath: Dockerfile` and `startCommand: bun run src/standalone.ts`. The settings in `.railway/railway.ts` cover the web service only, so without these a worker builds with Railpack (no Chromium, psql or gosu) and starts only the server, and its job process never runs.
 
 ## Settings
 
