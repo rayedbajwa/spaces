@@ -27,7 +27,8 @@ export function sitemapXml(origin: string, posts: Array<{ slug: string; date: st
     : ''
   return `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>${o}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>${blog}
+  <url><loc>${o}/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
+  <url><loc>${o}/privacy</loc><priority>0.3</priority></url>${blog}
 </urlset>
 `
 }
@@ -55,6 +56,17 @@ ${FEATURES.map((f) => `- ${f.title}: ${f.body}`).join('\n')}
 - [Getting started and self-hosting](${DOCS_URL}getting-started/)
 - [License](${REPO_URL}/blob/main/LICENSE)
 `
+}
+
+/**
+ * Asks visitors of the public pages about Google Analytics (web/consent.js).
+ * Off without GA_MEASUREMENT_ID. On `/`, which can also show the app, it waits
+ * (manual) until the landing page is on screen.
+ */
+export function withAnalytics(html: string, manual = false, id = process.env.GA_MEASUREMENT_ID ?? ''): string {
+  if (!/^G-[A-Z0-9]{4,20}$/.test(id)) return html
+  // First in the head, so it has run by the time the app starts it (manual).
+  return html.replace('<head>', () => `<head><script defer src="/consent.js" data-id="${id}" data-privacy="/privacy"${manual ? ' data-manual' : ''}></script>`)
 }
 
 function jsonLd(origin: string): string {

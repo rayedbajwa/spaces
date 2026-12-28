@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { landingHtml, llmsTxt, robotsTxt, sitemapXml } from '../src/lib/seo'
+import { landingHtml, llmsTxt, robotsTxt, sitemapXml, withAnalytics } from '../src/lib/seo'
 
 const SHELL = '<html><head><title>Spaces</title></head><body><div id="root"></div></body></html>'
 
@@ -27,5 +27,13 @@ describe('seo', () => {
     expect(text).toContain('- Verify (human approval gate):')
     expect(text).toContain('[Source code and README](https://github.com/rayedbajwa/spaces)')
     expect(text).toContain('Source-available, free for personal use')
+  })
+})
+
+describe('analytics', () => {
+  test('is off without an ID, and never lets one break out of the page', () => {
+    for (const id of ['', 'UA-1-2', 'G-abc1234', 'G-ABC"><script>']) expect(withAnalytics(SHELL, false, id)).toBe(SHELL)
+    expect(withAnalytics(SHELL, false, 'G-ABC1234567')).toContain('data-id="G-ABC1234567" data-privacy="/privacy"></script>')
+    expect(withAnalytics(SHELL, true, 'G-ABC1234567')).toContain('data-id="G-ABC1234567" data-privacy="/privacy" data-manual></script>')
   })
 })

@@ -12,8 +12,13 @@ import { FactoryAnimation } from './landing-animation'
 import { WaitlistForm } from './landing-waitlist'
 import { DOCS_URL, FEATURES, LEDE, REPO_URL, STATIONS, SUMMARY, TAGLINE } from '../lib/landing-content'
 
+/** Set by web/consent.js, which only public pages load. */
+const consent = () => (window as { siteConsent?: { ask: () => void; off: () => void; start: () => void } }).siteConsent
+
 /** Invite only (no OPEN_REGISTRATION): the calls to action lead to the waitlist instead of sign-up. */
 export function LandingPage({ openRegistration, onSignIn, onGetStarted }: { openRegistration: boolean; onSignIn: () => void; onGetStarted: () => void }) {
+  // Analytics is for this page only: it starts here and stops when the visitor goes on to sign in.
+  useEffect(() => { consent()?.start(); return () => consent()?.off() }, [])
   // Arriving at /#waitlist (from the sign-in screen): the section exists only once rendered.
   useEffect(() => {
     if (window.location.hash === '#waitlist') document.getElementById('waitlist')?.scrollIntoView({ block: 'center' })
@@ -159,6 +164,8 @@ export function LandingPage({ openRegistration, onSignIn, onGetStarted }: { open
         <span className="landing-footer-links">
           <a href={DOCS_URL} target="_blank" rel="noreferrer">Docs</a>
           <a href={REPO_URL} target="_blank" rel="noreferrer">GitHub</a>
+          <a href="/privacy">Privacy</a>
+          {consent() && <button type="button" onClick={() => consent()?.ask()}>Cookie choices</button>}
         </span>
       </footer>
     </div>

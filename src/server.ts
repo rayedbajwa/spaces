@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { landingHtml, llmsTxt, robotsTxt, sitemapXml } from './lib/seo'
+import { landingHtml, llmsTxt, robotsTxt, sitemapXml, withAnalytics } from './lib/seo'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, normalize, resolve as resolvePath, sep } from 'node:path'
@@ -411,8 +411,10 @@ async function route(req: Request): Promise<Response> {
     const html = await readFile(join(webDir, 'index.html'), 'utf8')
     // Signed-out visits (and crawlers) get the landing page's text in the HTML;
     // signed-in ones go straight to the app without it flashing first.
-    return sendHtml(200, readCookie(req, SESSION_COOKIE) ? html : landingHtml(html, origin))
+    return sendHtml(200, readCookie(req, SESSION_COOKIE) ? html : withAnalytics(landingHtml(html, origin), true))
   }
+
+  if (method === 'GET' && url.pathname === '/privacy') return sendHtml(200, withAnalytics(await readFile(join(webDir, 'privacy.html'), 'utf8')))
 
   // The blog: post pages built from docs/blog (lib/blog.ts); the index and RSS
   // list only posts whose date has come, so scheduled posts appear on their day.
@@ -422,9 +424,9 @@ async function route(req: Request): Promise<Response> {
     const cache = { 'cache-control': 'public, max-age=300' }
     if (url.pathname === '/blog/rss.xml') return new Response(blog.renderRss(posts), { headers: { 'content-type': 'application/rss+xml; charset=utf-8', ...cache } })
     const slug = url.pathname.replace(/^\/blog\/?/, '').replace(/\/$/, '')
-    if (!slug) return new Response(blog.renderIndex(posts), { headers: { 'content-type': 'text/html; charset=utf-8', ...cache } })
+    if (!slug) return new Response(withAnalytics(blog.renderIndex(posts)), { headers: { 'content-type': 'text/html; charset=utf-8', ...cache } })
     const file = Bun.file(join(publicDir, 'blog', `${slug}.html`))
-    if (posts.some((p) => p.slug === slug) && await file.exists()) return new Response(file, { headers: { 'content-type': 'text/html; charset=utf-8', ...cache } })
+    if (posts.some((p) => p.slug === slug) && await file.exists()) return new Response(withAnalytics(await file.text()), { headers: { 'content-type': 'text/html; charset=utf-8', ...cache } })
     return new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8' } })
   }
 
