@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { landingHtml, llmsTxt, robotsTxt, sitemapXml, withAnalytics } from './lib/seo'
+import { landingHtml, llmsTxt, robotsTxt, sitemapXml, withAnalytics, withScreenCounts, counterPage } from './lib/seo'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, normalize, resolve as resolvePath, sep } from 'node:path'
@@ -411,8 +411,10 @@ async function route(req: Request): Promise<Response> {
     const html = await readFile(join(webDir, 'index.html'), 'utf8')
     // Signed-out visits (and crawlers) get the landing page's text in the HTML;
     // signed-in ones go straight to the app without it flashing first.
-    return sendHtml(200, readCookie(req, SESSION_COOKIE) ? html : withAnalytics(landingHtml(html, origin), true))
+    return sendHtml(200, readCookie(req, SESSION_COOKIE) ? withScreenCounts(html, origin) : withAnalytics(landingHtml(html, origin), true))
   }
+
+  if (method === 'GET' && url.pathname === '/count') return counterPage(origin)
 
   if (method === 'GET' && url.pathname === '/privacy') return sendHtml(200, withAnalytics(await readFile(join(webDir, 'privacy.html'), 'utf8')))
 
@@ -497,7 +499,7 @@ async function route(req: Request): Promise<Response> {
   // Client-side routes (sign-in page, invite acceptance, project pages, approval links) load the SPA shell.
   if (method === 'GET' && (url.pathname === '/login' || url.pathname.startsWith('/invite/') || url.pathname.startsWith('/join/') || url.pathname.startsWith('/spaces/') || url.pathname.startsWith('/teams/') || url.pathname.startsWith('/approvals/') || url.pathname.startsWith('/integrations/') || url.pathname.startsWith('/intake') || url.pathname.startsWith('/outbound') || url.pathname.startsWith('/slack-link/') || url.pathname === '/organization')) {
     const html = await readFile(join(webDir, 'index.html'), 'utf8')
-    return sendHtml(200, html)
+    return sendHtml(200, readCookie(req, SESSION_COOKIE) ? withScreenCounts(html, origin) : html)
   }
 
   // ---- Authentication -------------------------------------------------------

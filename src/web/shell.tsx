@@ -287,6 +287,12 @@ function AccountBlock({ user, onSignOut, onTeam, onWaitlist, onWorkers }: { user
               <span className="menu-row-main"><span className="menu-row-title">Project workers</span><span className="menu-row-sub">Super admin: a worker service per project</span></span>
             </button>
           )}
+          {(window as any).siteConsent?.view && (
+            <button type="button" className="menu-row" role="menuitem" onClick={() => { setOpen(false); (window as any).siteConsent.ask() }}>
+              <span className="menu-row-icon" aria-hidden="true">◔</span>
+              <span className="menu-row-main"><span className="menu-row-title">Cookie choices</span></span>
+            </button>
+          )}
           <button type="button" className="menu-row" role="menuitem" onClick={() => { setOpen(false); void onSignOut() }}>
             <span className="menu-row-icon" aria-hidden="true">⎋</span>
             <span className="menu-row-main"><span className="menu-row-title">Sign out</span></span>
