@@ -1269,7 +1269,7 @@ CREATE INDEX IF NOT EXISTS approval_link_attempts_request_idx ON approval_link_a
 CREATE TABLE IF NOT EXISTS intake_items (
   intake_id            UUID PRIMARY KEY,
   org_id               UUID NOT NULL REFERENCES organizations(org_id) ON DELETE CASCADE,
-  source               TEXT NOT NULL CHECK (source IN ('jira','linear','slack','datadog')),
+  source               TEXT NOT NULL CHECK (source IN ('jira','linear','github','slack','datadog')),
   external_ref         TEXT NOT NULL,
   external_url         TEXT,
   source_scope         TEXT,
@@ -1343,11 +1343,17 @@ CREATE TABLE IF NOT EXISTS intake_routing_rules (
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS intake_routing_rules_org_idx ON intake_routing_rules (org_id, enabled, priority_order DESC);
+-- A rule is a flow: it can start the work itself instead of only suggesting a
+-- project. Existing rules keep suggesting.
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS auto_start BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS work_kind TEXT NOT NULL DEFAULT 'auto' CHECK (work_kind IN ('auto','feature','bugfix'));
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS daily_limit INT NOT NULL DEFAULT 3 CHECK (daily_limit BETWEEN 1 AND 50);
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS last_error TEXT;
 
 CREATE TABLE IF NOT EXISTS intake_sources (
   source_id             UUID PRIMARY KEY,
   org_id                UUID NOT NULL REFERENCES organizations(org_id) ON DELETE CASCADE,
-  kind                  TEXT NOT NULL CHECK (kind IN ('jira','linear','datadog','slack')),
+  kind                  TEXT NOT NULL CHECK (kind IN ('jira','linear','github','datadog','slack')),
   label                 TEXT NOT NULL,
   scope_key             TEXT NOT NULL,
   config_json           JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -1364,6 +1370,15 @@ CREATE TABLE IF NOT EXISTS intake_sources (
   UNIQUE (org_id, kind, scope_key)
 );
 CREATE INDEX IF NOT EXISTS intake_sources_org_enabled_idx ON intake_sources (org_id, enabled);
+
+-- GitHub issues join the intake sources. Re-create both CHECKs so databases
+-- that already have the tables accept the new value.
+ALTER TABLE intake_items DROP CONSTRAINT IF EXISTS intake_items_source_check;
+ALTER TABLE intake_items ADD CONSTRAINT intake_items_source_check
+  CHECK (source IN ('jira','linear','github','slack','datadog'));
+ALTER TABLE intake_sources DROP CONSTRAINT IF EXISTS intake_sources_kind_check;
+ALTER TABLE intake_sources ADD CONSTRAINT intake_sources_kind_check
+  CHECK (kind IN ('jira','linear','github','datadog','slack'));
 
 CREATE TABLE IF NOT EXISTS slack_identity_links (
   link_id       UUID PRIMARY KEY,

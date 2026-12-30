@@ -1,3 +1,4 @@
+import { IntakeFlows } from './intake-flows'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { json, navigate, useAuth } from './auth'
 import { LoadingBlock } from './loading'
@@ -28,9 +29,10 @@ interface IntakeItem {
 }
 interface SourceRow { sourceId: string; kind: string; label: string; enabled: boolean; scopeKey: string; config: Record<string, unknown>; syncIntervalMinutes: number; lastSyncStatus: string | null; lastSyncError: string | null; lastSyncFinishedAt: string | null }
 
-const SOURCE_KINDS = ['jira', 'linear', 'datadog', 'slack'] as const
-const SOURCE_LABEL: Record<string, string> = { jira: 'Jira', linear: 'Linear', datadog: 'Datadog', slack: 'Slack' }
+const SOURCE_KINDS = ['github', 'jira', 'linear', 'datadog', 'slack'] as const
+const SOURCE_LABEL: Record<string, string> = { github: 'GitHub issues', jira: 'Jira', linear: 'Linear', datadog: 'Datadog', slack: 'Slack' }
 const SOURCE_SCOPE_HINT: Record<string, string> = {
+  github: 'Repos, comma-separated, and an optional label — e.g. acme/web, acme/api label:agent-idea',
   jira: 'Project key(s), comma-separated — e.g. OPS, ENG',
   linear: 'Team key — e.g. ENG',
   datadog: 'Tag filter — e.g. env:prod (blank watches all)',
@@ -41,6 +43,10 @@ const SOURCE_SCOPE_HINT: Record<string, string> = {
 function configForSource(kind: string, scope: string): Record<string, unknown> {
   const value = scope.trim()
   switch (kind) {
+    case 'github': {
+      const [repos = '', label] = value.split(/\blabel:/)
+      return { repos: repos.split(',').map((r) => r.trim()).filter(Boolean), ...(label?.trim() ? { label: label.trim() } : {}) }
+    }
     case 'jira': return value ? { projects: value.split(',').map((p) => p.trim()).filter(Boolean) } : {}
     case 'linear': return value ? { teamKey: value } : {}
     case 'datadog': return value ? { tags: [value] } : {}
@@ -226,7 +232,7 @@ export function IntakePage() {
         )}
         {sources.length === 0 && (
           <div className="intake-source-empty">
-            <p className="muted">No sources connected yet. {isAdmin ? 'Add a watched scope above' : 'Ask a team owner or admin to add one'} — or connect Jira, Linear, Slack or Datadog under Integrations first.</p>
+            <p className="muted">No sources connected yet. {isAdmin ? 'Add a watched scope above' : 'Ask a team owner or admin to add one'} — or connect GitHub, Jira, Linear, Slack or Datadog under Integrations first.</p>
             <button type="button" className="secondary-button" onClick={() => navigate('/organization?section=integrations')}>Open integrations</button>
           </div>
         )}
@@ -250,6 +256,8 @@ export function IntakePage() {
           ))}
         </div>
       </section>
+
+      <IntakeFlows projects={projects} sourceLabel={SOURCE_LABEL} isAdmin={isAdmin} />
 
       {loading && items.length === 0 ? <LoadingBlock label="Loading intake…" /> : (
         <section className="panel card intake-queue" aria-label="Intake queue">

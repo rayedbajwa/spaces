@@ -151,6 +151,12 @@ function maskFields(input: IntakeItemInput, policy: GuardPolicy): IntakeItemInpu
   }
 }
 
+/** Labels live in the raw payload; routing rules can match on them. */
+function itemLabels(raw: unknown): string[] {
+  const labels = (raw as { labels?: unknown } | null)?.labels
+  return Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : []
+}
+
 async function recordTransition(input: {
   intakeId: string
   actorUserId?: string | null
@@ -194,6 +200,7 @@ export async function upsertIntakeItem(input: IntakeItemInput): Promise<IntakeIt
       source_scope    = EXCLUDED.source_scope,
       requester_name  = EXCLUDED.requester_name,
       requester_email = EXCLUDED.requester_email,
+      raw_json        = EXCLUDED.raw_json,
       repeat_count    = intake_items.repeat_count + 1,
       last_seen_at    = now(),
       source_available = true,
@@ -204,9 +211,11 @@ export async function upsertIntakeItem(input: IntakeItemInput): Promise<IntakeIt
   const item = { ...row!, inserted: undefined } as unknown as IntakeItem
   delete (item as { inserted?: boolean }).inserted
 
-  if (inserted) {
-    // Routing pre-suggests on first arrival; a manual choice later overrides it.
-    const suggestions = await evaluateRouting(input.orgId, item)
+  // Routing runs when an item arrives, and again when an unmatched one changes,
+  // because the label a rule waits for is often added later. A manual choice
+  // is never overridden.
+  if (inserted || (item.state === 'new' && !item.matchedRuleId && !item.ruleOverridden)) {
+    const suggestions = await evaluateRouting(input.orgId, { ...item, labels: itemLabels(masked.raw) })
     const winner = suggestions[0]
     if (winner) {
       await sql`
@@ -220,6 +229,8 @@ export async function upsertIntakeItem(input: IntakeItemInput): Promise<IntakeIt
       `
       await recordTransition({ intakeId: item.intakeId, action: 'routed', toState: 'new', metadata: { ruleId: winner.ruleId, rule: winner.ruleLabel } })
     }
+  }
+  if (inserted) {
     await recordTransition({ intakeId: item.intakeId, action: 'arrived', toState: 'new' })
     storeLog.info('intake item arrived', { intakeId: item.intakeId, orgId: input.orgId, source: input.source })
   } else {

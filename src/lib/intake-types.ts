@@ -4,7 +4,7 @@
  * the unions without importing each other.
  */
 
-export const INTAKE_SOURCES = ['jira', 'linear', 'slack', 'datadog'] as const
+export const INTAKE_SOURCES = ['jira', 'linear', 'github', 'slack', 'datadog'] as const
 export type IntakeSource = (typeof INTAKE_SOURCES)[number]
 
 export const INTAKE_PRIORITIES = ['urgent', 'high', 'normal', 'low'] as const
