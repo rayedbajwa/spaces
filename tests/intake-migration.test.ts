@@ -28,6 +28,18 @@ describe('intake/outbound schema migration', () => {
     ])
   })
 
+  test('a database from before GitHub issues accepts them after the schema runs again', async () => {
+    const sql = getDb()
+    await sql`ALTER TABLE intake_sources DROP CONSTRAINT IF EXISTS intake_sources_kind_check`
+    await sql`ALTER TABLE intake_sources ADD CONSTRAINT intake_sources_kind_check CHECK (kind IN ('jira','linear','datadog','slack')) NOT VALID`
+    await applySchema()
+    const rows = await sql<Array<{ def: string }>>`
+      SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname IN ('intake_items_source_check', 'intake_sources_kind_check')
+    `
+    expect(rows).toHaveLength(2)
+    for (const row of rows) expect(row.def).toContain('github')
+  })
+
   test("app_integrations_kind_check accepts 'datadog'", async () => {
     const [constraint] = await getDb()<Array<{ def: string }>>`
       SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname = 'app_integrations_kind_check'

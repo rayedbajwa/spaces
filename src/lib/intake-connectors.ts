@@ -3,13 +3,15 @@
  *
  * One connector per source with a shared shape: fetch since a cursor, normalize
  * to the common intake item, return the next cursor. Jira and Linear reuse the
- * existing Atlassian/Linear clients and their pagination; Datadog is a token
+ * existing Atlassian/Linear clients and their pagination; GitHub reads issues
+ * with the connected app or account; Datadog is a token
  * integration. Deduplication and storm aggregation happen in `upsertIntakeItem`,
  * not here. A failed fetch marks the source unhealthy and keeps queued items.
  */
 
 import { getAppIntegrationCredentials } from './app-integrations'
 import { getIntegrationAccessToken } from './integration-token'
+import { getGitHubActorToken } from './github-app-auth'
 import { atlassianAccess, atlassianFetchJson, linearGraphQL, LINEAR_ISSUE_FIELDS, adfToText, type JiraIssue, type LinearIssueNode } from './integration-sources'
 import { getDb } from './db'
 import { log } from './logger'
@@ -37,6 +39,7 @@ export interface ConnectorResult {
 
 interface JiraConfig { jql?: string; projects?: string[] }
 interface LinearConfig { teamKey?: string; teamId?: string }
+interface GitHubConfig { repos?: string[]; label?: string }
 interface DatadogConfig { site?: string; tags?: string[]; severity?: string }
 
 function priorityFromLabel(label: string | undefined): IntakePriority {
@@ -126,6 +129,79 @@ export async function fetchLinearItems(orgId: string, config: LinearConfig, curs
 }
 
 // ---------------------------------------------------------------------------
+// GitHub
+// ---------------------------------------------------------------------------
+
+interface GitHubIssue {
+  number: number
+  title: string
+  body: string | null
+  html_url: string
+  updated_at: string
+  user: { login: string } | null
+  labels: Array<string | { name?: string }>
+  pull_request?: unknown
+}
+
+/** Where one repo's sync stopped, and which issues at that second were already taken. */
+interface GitHubRepoCursor { updatedAt: string; seen: number[] }
+
+const GITHUB_REPO = /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9._-]+$/
+
+async function githubIssuesApi(token: string, path: string, init: RequestInit = {}): Promise<Response> {
+  const response = await fetch(`https://api.github.com/repos/${path}`, {
+    ...init,
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'spaces', ...(init.body ? { 'content-type': 'application/json' } : {}) },
+    signal: AbortSignal.timeout(15_000),
+  })
+  if (!response.ok) {
+    const text = await response.text().catch(() => '')
+    throw new Error(`GitHub ${response.status} for ${path.split('?')[0]}: ${text.slice(0, 200)}`)
+  }
+  return response
+}
+
+/** Open issues of the watched repos, oldest change first, so a long backlog arrives over several syncs. */
+export async function fetchGitHubItems(orgId: string, config: GitHubConfig, cursor: Record<string, unknown>): Promise<ConnectorResult> {
+  const repos = (config.repos ?? []).map((repo) => repo.trim()).filter(Boolean)
+  if (!repos.length) throw new Error('Choose at least one repository to watch, as owner/name.')
+  const invalid = repos.find((repo) => !GITHUB_REPO.test(repo))
+  if (invalid) throw new Error(`"${invalid}" is not a repository. Write it as owner/name.`)
+  const token = await getGitHubActorToken(orgId)
+  const positions = { ...((cursor.repos ?? {}) as Record<string, GitHubRepoCursor>) }
+  const items: ConnectorItem[] = []
+  for (const repo of repos) {
+    const from = positions[repo]
+    const query = new URLSearchParams({ state: 'open', sort: 'updated', direction: 'asc', per_page: '100' })
+    if (config.label) query.set('labels', config.label)
+    if (from) query.set('since', from.updatedAt)
+    const issues = (await (await githubIssuesApi(token, `${repo}/issues?${query}`)).json()) as GitHubIssue[]
+    const last = issues.at(-1)
+    if (last) positions[repo] = { updatedAt: last.updated_at, seen: issues.filter((issue) => issue.updated_at === last.updated_at).map((issue) => issue.number) }
+    for (const issue of issues) {
+      // The issues endpoint also returns pull requests, and `since` repeats the last second.
+      if (issue.pull_request || (from?.updatedAt === issue.updated_at && from.seen.includes(issue.number))) continue
+      const labels = issue.labels.map((label) => (typeof label === 'string' ? label : label.name ?? '')).filter(Boolean)
+      const priority = labels.map((label) => priorityFromLabel(/^priority:\s*(.+)$/i.exec(label)?.[1] ?? label)).find((value) => value !== 'normal')
+      items.push({
+        orgId,
+        source: 'github' as const,
+        externalRef: `${repo}#${issue.number}`,
+        externalUrl: issue.html_url,
+        sourceScope: repo,
+        title: issue.title,
+        summary: (issue.body ?? '').replace(/<!--[\s\S]*?-->/g, '').trim().slice(0, 4000) || null,
+        requesterName: issue.user?.login ?? null,
+        requesterEmail: null,
+        priority: priority ?? 'normal',
+        raw: { labels, updated: issue.updated_at, repo, number: issue.number },
+      })
+    }
+  }
+  return { items, nextCursor: { ...cursor, repos: positions } }
+}
+
+// ---------------------------------------------------------------------------
 // Datadog
 // ---------------------------------------------------------------------------
 
@@ -165,6 +241,7 @@ export function connectorFor(kind: IntakeSource): ((orgId: string, config: Recor
   switch (kind) {
     case 'jira': return fetchJiraItems as never
     case 'linear': return fetchLinearItems as never
+    case 'github': return fetchGitHubItems as never
     case 'datadog': return fetchDatadogItems as never
     default: return undefined
   }
@@ -254,6 +331,16 @@ export async function pushIntakeSourceUpdate(link: { intakeId: string; workKind:
         { input: { issueId: uuid, body: note } },
       )
       return data.commentCreate?.success ? { state: 'updated' } : { state: 'failed', error: 'Linear commentCreate failed.' }
+    } catch (error) {
+      return { state: 'failed', error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+  if (item.source === 'github') {
+    const { repo, number } = (item.raw ?? {}) as { repo?: string; number?: number }
+    if (!repo || !GITHUB_REPO.test(repo) || !Number.isInteger(number)) return { state: 'unsupported' }
+    try {
+      await githubIssuesApi(await getGitHubActorToken(item.orgId), `${repo}/issues/${number}/comments`, { method: 'POST', body: JSON.stringify({ body: note }) })
+      return { state: 'updated' }
     } catch (error) {
       return { state: 'failed', error: error instanceof Error ? error.message : String(error) }
     }

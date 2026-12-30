@@ -151,6 +151,12 @@ function maskFields(input: IntakeItemInput, policy: GuardPolicy): IntakeItemInpu
   }
 }
 
+/** Labels live in the raw payload; routing rules can match on them. */
+function itemLabels(raw: unknown): string[] {
+  const labels = (raw as { labels?: unknown } | null)?.labels
+  return Array.isArray(labels) ? labels.filter((label): label is string => typeof label === 'string') : []
+}
+
 async function recordTransition(input: {
   intakeId: string
   actorUserId?: string | null
@@ -206,7 +212,7 @@ export async function upsertIntakeItem(input: IntakeItemInput): Promise<IntakeIt
 
   if (inserted) {
     // Routing pre-suggests on first arrival; a manual choice later overrides it.
-    const suggestions = await evaluateRouting(input.orgId, item)
+    const suggestions = await evaluateRouting(input.orgId, { ...item, labels: itemLabels(item.raw) })
     const winner = suggestions[0]
     if (winner) {
       await sql`

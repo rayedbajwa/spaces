@@ -7,7 +7,7 @@ feature is inert and pipeline, gate and authorization behavior is unchanged.
 
 ## Inbound Intake
 
-Every inbound request — a Jira or Linear issue, a Slack message or `/spaces`
+Every inbound request — a GitHub, Jira or Linear issue, a Slack message or `/spaces`
 request, a Datadog alert — lands in the organization's **Intake** queue as one
 normalized item. Items are deduplicated per `(source, external_ref)`: a
 re-delivery updates the row and bumps its repeat count instead of creating a
@@ -23,8 +23,8 @@ duplicate, so an alert storm aggregates into one item.
   `feature` or `bugfix` scope and records a durable work link (`intake_work_links`)
   pointing at the run and, once it exists, the intent directory. The board links
   that converted intent back to Intake.
-- Updating the source ticket after conversion is **best effort**: a Jira
-  comment or Linear comment is attempted, a failure records
+- Updating the source ticket after conversion is **best effort**: a GitHub,
+  Jira or Linear comment is attempted, a failure records
   `source_update_state = failed`, and the conversion itself is never rolled back.
 - Source health (`intake_sources.last_sync_*`) is shown in the queue. A failed
   connector fetch marks the source unhealthy and stops new arrivals from it,
@@ -44,6 +44,7 @@ rule is never evaluated.
 |---|---|
 | Jira | Polled over JQL for the watched project scope, updated since the cursor. |
 | Linear | Polled over the watched team, updated since the cursor. |
+| GitHub | Open issues polled per watched repository, optionally only those with one label, updated since the cursor. Pull requests are skipped. A `priority: high` style label sets the priority. |
 | Datadog | Polled from `/api/v1/events` by severity and tags; alerts normalize to name, severity, service and link. Connected as a token integration (API key + application key + site), sealed in `app_integrations`. |
 | Slack | Pushed from a message shortcut, an `app_mention` or the `/spaces` slash command; attributed to the verified Slack person. |
 
