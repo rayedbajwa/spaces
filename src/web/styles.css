@@ -2969,12 +2969,17 @@ blockquote.approval-summary { white-space: pre-wrap; }
 .integration-logo.email { background: linear-gradient(135deg, #2b6cb0, #63b3ed); }
 
 /* Intake queue (012-inbound-outbound-slack) */
-.intake-sources { margin-bottom: 16px; }
+.intake-sources, .intake-flows { margin-bottom: 16px; }
 .intake-sources-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .intake-sources-head .section-title { margin: 0; }
 .intake-source-form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 12px 0; }
 .intake-source-form .intake-action.grow { flex: 1 1 240px; }
 .intake-source-form input { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text); min-width: 220px; font: inherit; }
+.intake-flow-note { flex-basis: 100%; margin: 0; }
+.intake-flow-list { display: grid; gap: 8px; }
+.intake-flow { display: flex; align-items: start; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated-2); }
+.intake-flow p { margin: 2px 0 0; }
+.intake-flow.disabled { opacity: .55; }
 .intake-source-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .intake-source-row { display: inline-flex; align-items: center; gap: 6px; }
 .intake-source-row.disabled { opacity: .55; }

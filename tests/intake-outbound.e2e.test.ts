@@ -103,6 +103,39 @@ describe('intake queue', () => {
   })
 })
 
+describe('flows', () => {
+  test('an admin creates a flow that starts work by itself, then turns it off', async () => {
+    const page = await context.newPage()
+    const name = `E2E flow ${suffix}`
+    const saved = async () => (await getDb()`SELECT * FROM intake_routing_rules WHERE org_id = ${orgA} AND label = ${name}`)[0]
+    try {
+      await page.goto(`${baseUrl}/integrations/intake`, { waitUntil: 'domcontentloaded' })
+      await page.getByRole('button', { name: 'New flow' }).click()
+      const form = page.locator('.intake-flows form')
+      await form.getByLabel('Name').fill(name)
+      await form.getByLabel('When a ticket arrives from').selectOption('github')
+      await form.getByLabel('In repo').fill('acme/web')
+      await form.getByLabel('With label').fill('agent-idea, ready')
+      await form.getByLabel('Send it to').selectOption(fixture.projectA.projectId)
+      await form.locator('select[name=start]').selectOption('auto')
+      await form.getByLabel('Most it may start a day').fill('2')
+      if (process.env.FLOW_SHOT) await page.screenshot({ path: `${process.env.FLOW_SHOT}-form.png` })
+      await form.getByRole('button', { name: 'Save flow' }).click()
+      const row = page.locator('.intake-flow', { hasText: name })
+      await row.waitFor()
+      if (process.env.FLOW_SHOT) await page.screenshot({ path: `${process.env.FLOW_SHOT}-list.png` })
+      expect(await row.innerText()).toContain('acme/web, label agent-idea or ready')
+      expect(await saved()).toMatchObject({ enabled: true, auto_start: true, work_kind: 'auto', daily_limit: 2, target_project_id: fixture.projectA.projectId, match_json: { source: ['github'], scope: ['acme/web'], labels: ['agent-idea', 'ready'] } })
+      await row.getByRole('button', { name: 'Turn off' }).click()
+      await row.getByRole('button', { name: 'Turn on' }).waitFor()
+      expect(await saved()).toMatchObject({ enabled: false, auto_start: true })
+    } finally {
+      await getDb()`DELETE FROM intake_routing_rules WHERE org_id = ${orgA} AND label = ${name}`
+      await page.close()
+    }
+  })
+})
+
 describe('outbound configuration', () => {
   test('shows the saved subscription and exposes the add form', async () => {
     const page = await context.newPage()

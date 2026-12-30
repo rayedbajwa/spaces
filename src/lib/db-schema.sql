@@ -1343,6 +1343,12 @@ CREATE TABLE IF NOT EXISTS intake_routing_rules (
   updated_at         TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS intake_routing_rules_org_idx ON intake_routing_rules (org_id, enabled, priority_order DESC);
+-- A rule is a flow: it can start the work itself instead of only suggesting a
+-- project. Existing rules keep suggesting.
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS auto_start BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS work_kind TEXT NOT NULL DEFAULT 'auto' CHECK (work_kind IN ('auto','feature','bugfix'));
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS daily_limit INT NOT NULL DEFAULT 3 CHECK (daily_limit BETWEEN 1 AND 50);
+ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS last_error TEXT;
 
 CREATE TABLE IF NOT EXISTS intake_sources (
   source_id             UUID PRIMARY KEY,

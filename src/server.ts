@@ -310,6 +310,7 @@ void (async () => {
 if (!isProjectRole()) {
   setInterval(() => {
     void import('./lib/intake-connectors').then((m) => m.runIntakeSync())
+      .then(() => import('./lib/intake-flows')).then((m) => m.runIntakeFlows())
       .catch((error) => serverLog.warn('intake sync failed', { error: error instanceof Error ? error.message : String(error) }))
   }, intakeSyncIntervalMs())
   setInterval(() => {
@@ -2805,20 +2806,25 @@ async function route(req: Request): Promise<Response> {
     const denied = requireOrgAdmin('Only team owners or admins can configure routing rules.'); if (denied) return denied
     const body = await readJson<{ rules?: Array<Record<string, unknown>> }>(req)
     if (!Array.isArray(body.rules)) return sendJson(400, { error: 'rules must be an array.' })
-    const rules = body.rules.map((rule, index) => {
-      if (!rule.label || typeof rule.label !== 'string') throw new Error(`Rule ${index + 1} needs a label.`)
-      return {
-        ruleId: typeof rule.ruleId === 'string' ? rule.ruleId : undefined,
-        label: rule.label,
-        enabled: rule.enabled !== false,
-        priorityOrder: Number(rule.priorityOrder) || 0,
-        match: (rule.match ?? {}) as Record<string, never>,
-        targetProjectId: (rule.targetProjectId as string | null) ?? null,
-        targetTeamId: (rule.targetTeamId as string | null) ?? null,
-        targetPriority: (rule.targetPriority as IntakePriority | null) ?? null,
-      }
-    })
     try {
+      const rules = body.rules.map((rule, index) => {
+        if (!rule.label || typeof rule.label !== 'string') throw new Error(`Rule ${index + 1} needs a label.`)
+        if (rule.autoStart === true && !rule.targetProjectId) throw new Error(`"${rule.label}" needs a project before it can start work by itself.`)
+        const workKind = rule.workKind === 'feature' || rule.workKind === 'bugfix' ? rule.workKind : ('auto' as const)
+        return {
+          ruleId: typeof rule.ruleId === 'string' ? rule.ruleId : undefined,
+          label: rule.label,
+          enabled: rule.enabled !== false,
+          priorityOrder: Number(rule.priorityOrder) || 0,
+          match: (rule.match ?? {}) as Record<string, never>,
+          targetProjectId: (rule.targetProjectId as string | null) ?? null,
+          targetTeamId: (rule.targetTeamId as string | null) ?? null,
+          targetPriority: (rule.targetPriority as IntakePriority | null) ?? null,
+          autoStart: rule.autoStart === true,
+          workKind,
+          dailyLimit: Math.min(50, Math.max(1, Math.round(Number(rule.dailyLimit)) || 3)),
+        }
+      })
       return sendJson(200, { rules: await replaceRoutingRules(await orgIdOf(), rules as never, auth?.user.userId ?? null) })
     } catch (error) {
       return sendJson(400, { error: error instanceof Error ? error.message : String(error) })

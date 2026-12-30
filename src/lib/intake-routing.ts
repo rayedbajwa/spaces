@@ -7,13 +7,14 @@
  * higher `priority_order`, then the rule with more configured conditions (more
  * specific wins), then the oldest rule. Losers are kept as lower suggestions.
  *
- * Routing only *suggests*. A person's triage choice always wins and sets
+ * A rule suggests, and with `autoStart` it also starts the work (see
+ * intake-flows.ts). A person's triage choice always wins and sets
  * `rule_overridden`, recorded as a transition.
  */
 
 import { randomUUID } from 'node:crypto'
 import { getDb } from './db'
-import type { IntakePriority, IntakeSource } from './intake-types'
+import type { IntakePriority, IntakeSource, WorkKind } from './intake-types'
 
 export interface RoutingMatch {
   source?: IntakeSource[]
@@ -34,6 +35,13 @@ export interface RoutingRule {
   targetProjectId: string | null
   targetTeamId: string | null
   targetPriority: IntakePriority | null
+  /** Start the work without waiting for a person. Needs a target project. */
+  autoStart: boolean
+  /** `auto` reads it from the ticket: a bug becomes a bugfix, the rest features. */
+  workKind: WorkKind | 'auto'
+  /** How many tickets this rule may start in 24 hours. */
+  dailyLimit: number
+  lastError: string | null
   createdAt: string
 }
 
@@ -119,12 +127,13 @@ export async function listRoutingRules(orgId: string): Promise<RoutingRule[]> {
   const rows = await getDb()<Array<{
     ruleId: string; orgId: string; label: string; enabled: boolean; priorityOrder: number
     match: RoutingMatch; targetProjectId: string | null; targetTeamId: string | null
-    targetPriority: IntakePriority | null; createdAt: string
+    targetPriority: IntakePriority | null; autoStart: boolean; workKind: WorkKind | 'auto'; dailyLimit: number; lastError: string | null; createdAt: string
   }>>`
     SELECT rule_id AS "ruleId", org_id AS "orgId", label, enabled, priority_order AS "priorityOrder",
            match_json AS match,
            target_project_id AS "targetProjectId", target_team_id AS "targetTeamId",
-           target_priority AS "targetPriority", created_at AS "createdAt"
+           target_priority AS "targetPriority", auto_start AS "autoStart", work_kind AS "workKind",
+           daily_limit AS "dailyLimit", last_error AS "lastError", created_at AS "createdAt"
       FROM intake_routing_rules
      WHERE org_id = ${orgId}
      ORDER BY priority_order DESC, created_at ASC
@@ -147,6 +156,9 @@ export interface RoutingRuleInput {
   targetProjectId?: string | null
   targetTeamId?: string | null
   targetPriority?: IntakePriority | null
+  autoStart?: boolean
+  workKind?: WorkKind | 'auto'
+  dailyLimit?: number
 }
 
 /** Replace an org's routing rules with the given set (create/update, never cross-org). */
@@ -156,9 +168,10 @@ export async function replaceRoutingRules(orgId: string, rules: RoutingRuleInput
     await tx`DELETE FROM intake_routing_rules WHERE org_id = ${orgId}`
     for (const rule of rules) {
       await tx`
-        INSERT INTO intake_routing_rules (rule_id, org_id, label, enabled, priority_order, match_json, target_project_id, target_team_id, target_priority, created_by)
+        INSERT INTO intake_routing_rules (rule_id, org_id, label, enabled, priority_order, match_json, target_project_id, target_team_id, target_priority, auto_start, work_kind, daily_limit, created_by)
         VALUES (${rule.ruleId ?? randomUUID()}, ${orgId}, ${rule.label}, ${rule.enabled ?? true}, ${rule.priorityOrder ?? 0},
-                ${tx.json((rule.match ?? {}) as never)}, ${rule.targetProjectId ?? null}, ${rule.targetTeamId ?? null}, ${rule.targetPriority ?? null}, ${actorUserId ?? null})
+                ${tx.json((rule.match ?? {}) as never)}, ${rule.targetProjectId ?? null}, ${rule.targetTeamId ?? null}, ${rule.targetPriority ?? null},
+                ${rule.autoStart ?? false}, ${rule.workKind ?? 'auto'}, ${rule.dailyLimit ?? 3}, ${actorUserId ?? null})
       `
     }
   })

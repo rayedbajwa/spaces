@@ -30,10 +30,27 @@ duplicate, so an alert storm aggregates into one item.
   connector fetch marks the source unhealthy and stops new arrivals from it,
   while already-queued items stay.
 
-### Routing rules
+### Flows
 
-Enabled routing rules pre-suggest project, team and priority when an item first
-arrives. Precedence is higher `priority_order`, then more specific match, then
+A flow says which tickets become work, whatever tool they come from: source,
+place (repo, team, status or service), label, words and priority, then the
+project and whether it is a feature or a bugfix. It either suggests that and
+waits for a person, or starts the work itself.
+
+- Started work goes through the same conversion as the button and begins at
+  `specify`, so a person still approves the spec before anything is built.
+- A project takes one ticket at a time. The rest wait in priority order.
+- Each flow has a daily limit, so a backlog or a flood of tickets cannot start
+  unlimited runs.
+- A flow applies to tickets that arrive or change after it was created. A
+  ticket that gets the label later is picked up then.
+- A ticket a person restored after conversion is not started again.
+- Where strangers can open tickets, such as a public repo, require a label only
+  your team can add.
+
+Flows are stored as routing rules (`src/lib/intake-flows.ts` starts the work).
+Enabled rules pre-suggest project, team and priority when an item first
+arrives, or when an item no rule has matched yet changes. Precedence is higher `priority_order`, then more specific match, then
 oldest. Suggestions are advisory: a manual choice overrides them, sets
 `rule_overridden`, and is recorded in the item's transition history. A disabled
 rule is never evaluated.

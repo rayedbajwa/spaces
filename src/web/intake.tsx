@@ -1,3 +1,4 @@
+import { IntakeFlows } from './intake-flows'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { json, navigate, useAuth } from './auth'
 import { LoadingBlock } from './loading'
@@ -255,6 +256,8 @@ export function IntakePage() {
           ))}
         </div>
       </section>
+
+      <IntakeFlows projects={projects} sourceLabel={SOURCE_LABEL} isAdmin={isAdmin} />
 
       {loading && items.length === 0 ? <LoadingBlock label="Loading intake…" /> : (
         <section className="panel card intake-queue" aria-label="Intake queue">
