@@ -85,6 +85,11 @@ Creating a project starts onboarding, which the wizard waits on:
 7. **Setup** — each checkout is prepared for development (see
    [Pipelines & stages](pipelines-and-stages.md#development-environment-setup)).
 
+If a step fails, or setup is cut off, the project waits in **Backlog** and its next
+step is **Rerun setup**, with the reason. Fix the cause (an expired model key,
+for example) and run it from the project page, or drag the card to
+**Initialized**. You can still start a spec from the Specs tab without it.
+
 Adding, re-cloning or editing a repository later re-learns it, sets it up and
 recomposes memory; removing one drops its brief and prunes the knowledge scope.
 `Rebuild from code` in the Memory tab does the same for projects created before

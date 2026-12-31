@@ -8,6 +8,8 @@ import { getDb } from './db'
 import { getProject, getRepo } from './project-registry'
 import { suggestRepositoriesAndWorkAreas } from './suggestions'
 import { orgIdForProject } from './orgs'
+import { recordProjectSetup } from './project-setup'
+import { log } from './logger'
 
 const execFileAsync = promisify(execFile)
 import { buildContextBundle, upsertProjectMemory } from './context-builder'
@@ -142,20 +144,30 @@ export function startProjectOnboarding(project: ProjectRow, options: { model?: s
   }
   jobs.set(project.projectId, snapshot)
 
-  const job = runOnboarding(project, snapshot, options)
+  const job = remember(snapshot)
+    .then(() => runOnboarding(project, snapshot, options))
     .catch((error) => {
       snapshot.status = 'error'
       snapshot.error = error instanceof Error ? error.message : String(error)
       touch(snapshot)
       return snapshot
     })
-    .finally(() => {
+    .finally(async () => {
       snapshot.finishedAt = new Date().toISOString()
       touch(snapshot)
+      await remember(snapshot)
       inFlight.delete(project.projectId)
     })
   inFlight.set(project.projectId, job)
   return job
+}
+
+/** Keep how setup stands where the board can read it after this process is gone. */
+async function remember(snapshot: OnboardingSnapshot): Promise<void> {
+  const failed = snapshot.steps.filter((s) => s.status === 'error')
+  const status = snapshot.status === 'idle' ? 'running' : snapshot.status
+  await recordProjectSetup(snapshot.projectId, status === 'error' ? { status, failed: failed.map((s) => s.label), error: failed[0]?.detail ?? snapshot.error } : { status })
+    .catch((error) => log.child({ mod: 'onboarding' }).warn('storing the setup result failed', { projectId: snapshot.projectId, error: error instanceof Error ? error.message : String(error) }))
 }
 
 async function runOnboarding(project: ProjectRow, snapshot: OnboardingSnapshot, options: { model?: string; feature?: string }): Promise<OnboardingSnapshot> {
