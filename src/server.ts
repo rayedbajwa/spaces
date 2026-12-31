@@ -167,11 +167,13 @@ import {
   mergeIntakeItems,
   restoreIntakeItem,
   setIntakePriority,
+  updateIntakeSource,
   upsertIntakeSource,
   deleteIntakeSource,
 } from './lib/intake-store'
 import { pushIntakeSourceUpdate } from './lib/intake-connectors'
 import { listRoutingRules, replaceRoutingRules } from './lib/intake-routing'
+import { autopilotStatus, runIntakeAutopilot, setAutopilot } from './lib/intake-autopilot'
 import { deleteSubscription, listDeliveries, listSubscriptions, upsertSubscription, OUTBOUND_ACTIONS, OUTBOUND_EVENT_KINDS, OUTBOUND_TARGET_KINDS, type OutboundAction, type OutboundEventKind, type OutboundTargetKind } from './lib/outbound-store'
 import { verifyDatadog } from './lib/datadog'
 import { authenticateSlackRequest, handleSlackCommand, handleSlackEvent, handleSlackInteraction, parseSlackBody } from './lib/slack-interactions'
@@ -311,6 +313,7 @@ if (!isProjectRole()) {
   setInterval(() => {
     void import('./lib/intake-connectors').then((m) => m.runIntakeSync())
       .then(() => import('./lib/intake-flows')).then((m) => m.runIntakeFlows())
+      .then(() => runIntakeAutopilot())
       .catch((error) => serverLog.warn('intake sync failed', { error: error instanceof Error ? error.message : String(error) }))
   }, intakeSyncIntervalMs())
   setInterval(() => {
@@ -2791,11 +2794,45 @@ async function route(req: Request): Promise<Response> {
     return sendJson(200, { source })
   }
 
+  if (method === 'PATCH' && /^\/api\/intake\/sources\/[^/]+$/.test(url.pathname)) {
+    const denied = requireOrgAdmin('Only team owners or admins can configure intake sources.'); if (denied) return denied
+    const body = await readJson<{ label?: string; scopeKey?: string; config?: Record<string, unknown>; enabled?: boolean }>(req)
+    if ([body.label, body.scopeKey].some((value) => value !== undefined && (typeof value !== 'string' || !value.trim()))) return sendJson(400, { error: 'label and scopeKey cannot be empty.' })
+    if (body.config !== undefined && (typeof body.config !== 'object' || body.config === null || Array.isArray(body.config))) return sendJson(400, { error: 'config must be an object.' })
+    if (body.enabled !== undefined && typeof body.enabled !== 'boolean') return sendJson(400, { error: 'enabled must be true or false.' })
+    const sourceId = url.pathname.split('/')[4]!
+    const orgId = await orgIdOf()
+    if (!(await listIntakeSources(orgId)).some((source) => source.sourceId === sourceId)) return sendJson(404, { error: 'Source not found.' })
+    const source = await updateIntakeSource(orgId, sourceId, { label: body.label?.trim(), scopeKey: body.scopeKey?.trim(), config: body.config, enabled: body.enabled })
+    if (source === 'taken') return sendJson(409, { error: 'Another source already watches that. Edit or remove that one instead.' })
+    return source ? sendJson(200, { source }) : sendJson(404, { error: 'Source not found.' })
+  }
+
   if (method === 'DELETE' && /^\/api\/intake\/sources\/[^/]+$/.test(url.pathname)) {
     const denied = requireOrgAdmin('Only team owners or admins can configure intake sources.'); if (denied) return denied
     const sourceId = url.pathname.split('/')[4]!
     const ok = await deleteIntakeSource(await orgIdOf(), sourceId)
     return ok ? sendJson(200, { ok: true }) : sendJson(404, { error: 'Source not found.' })
+  }
+
+  if (method === 'GET' && url.pathname === '/api/intake/autopilot') {
+    return sendJson(200, await autopilotStatus(await orgIdOf()))
+  }
+
+  if (method === 'PUT' && url.pathname === '/api/intake/autopilot') {
+    const denied = requireOrgAdmin('Only team owners or admins can change inbox automation.'); if (denied) return denied
+    const body = await readJson<{ enabled?: unknown; startWork?: unknown; dailyLimit?: unknown }>(req)
+    const { enabled, startWork, dailyLimit } = body
+    if ([enabled, startWork].some((value) => value !== undefined && typeof value !== 'boolean')) return sendJson(400, { error: 'enabled and startWork must be true or false.' })
+    if (dailyLimit !== undefined && !(Number.isInteger(dailyLimit) && Number(dailyLimit) >= 1 && Number(dailyLimit) <= 50)) return sendJson(400, { error: 'The daily limit must be a whole number from 1 to 50.' })
+    const status = await setAutopilot(await orgIdOf(), {
+      ...(enabled === undefined ? {} : { enabled: enabled as boolean }),
+      ...(startWork === undefined ? {} : { startWork: startWork as boolean }),
+      ...(dailyLimit === undefined ? {} : { dailyLimit: dailyLimit as number }),
+    }, auth?.user.userId ?? null)
+    // Begin right away instead of at the next sync.
+    if (status.enabled) void runIntakeAutopilot().catch((error) => serverLog.warn('inbox automation failed', { error: error instanceof Error ? error.message : String(error) }))
+    return sendJson(200, status)
   }
 
   if (method === 'GET' && url.pathname === '/api/intake/routing-rules') {

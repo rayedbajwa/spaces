@@ -139,6 +139,8 @@ interface GitHubIssue {
   html_url: string
   updated_at: string
   user: { login: string } | null
+  /** The author's tie to the repo: OWNER, MEMBER, COLLABORATOR, NONE… */
+  author_association?: string
   labels: Array<string | { name?: string }>
   pull_request?: unknown
 }
@@ -194,7 +196,7 @@ export async function fetchGitHubItems(orgId: string, config: GitHubConfig, curs
         requesterName: issue.user?.login ?? null,
         requesterEmail: null,
         priority: priority ?? 'normal',
-        raw: { labels, updated: issue.updated_at, repo, number: issue.number },
+        raw: { labels, updated: issue.updated_at, repo, number: issue.number, association: issue.author_association },
       })
     }
   }
@@ -271,12 +273,12 @@ export async function syncIntakeSource(source: IntakeSourceRow): Promise<SyncOut
       else inserted += 1
       void item
     }
-    await markSourceSyncFinished({ sourceId: source.sourceId, orgId: source.orgId, status: 'ok', cursor: result.nextCursor, stats: { fetched: result.items.length, inserted, updated } })
+    await markSourceSyncFinished({ sourceId: source.sourceId, orgId: source.orgId, status: 'ok', config: source.config, cursor: result.nextCursor, stats: { fetched: result.items.length, inserted, updated } })
     if (inserted || updated) connectorLog.info('intake source synced', { sourceId: source.sourceId, kind: source.kind, inserted, updated })
     return { sourceId: source.sourceId, ok: true, inserted, updated }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    await markSourceSyncFinished({ sourceId: source.sourceId, orgId: source.orgId, status: 'error', error: message, stats: {} })
+    await markSourceSyncFinished({ sourceId: source.sourceId, orgId: source.orgId, status: 'error', config: source.config, error: message, stats: {} })
     connectorLog.warn('intake source sync failed', { sourceId: source.sourceId, kind: source.kind, error: message })
     return { sourceId: source.sourceId, ok: false, inserted: 0, updated: 0, error: message }
   }

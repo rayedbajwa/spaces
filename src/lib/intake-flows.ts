@@ -18,7 +18,8 @@ import { convertIntakeItem, markSourceUpdate, type IntakeItem } from './intake-s
 import type { WorkKind } from './intake-types'
 
 const flowLog = log.child({ mod: 'intake-flows' })
-const FLOW_LOCK = 7_012_001
+/** Held while work is started, by flows and by inbox automation. */
+export const FLOW_LOCK = 7_012_001
 
 interface WaitingItem {
   intakeId: string
@@ -63,7 +64,7 @@ export async function runIntakeFlows(): Promise<string[]> {
     `
     const started: string[] = []
     for (const ticket of waiting) {
-      const error = await start(ticket)
+      const error = await startTicket({ ...ticket, workKind: ticket.workKind === 'auto' ? workKindOf(ticket.raw) : ticket.workKind })
       if (error === undefined) started.push(ticket.intakeId)
       await tx`UPDATE intake_routing_rules SET last_error = ${error ?? null} WHERE rule_id = ${ticket.ruleId} AND last_error IS DISTINCT FROM ${error ?? null}`
     }
@@ -72,12 +73,12 @@ export async function runIntakeFlows(): Promise<string[]> {
 }
 
 /** Convert one ticket. Returns why it could not start, null when it only has to wait, undefined when it started. */
-async function start(ticket: WaitingItem): Promise<string | null | undefined> {
-  const workKind = ticket.workKind === 'auto' ? workKindOf(ticket.raw) : ticket.workKind
+export async function startTicket(ticket: { orgId: string; intakeId: string; projectId: string; workKind: WorkKind }): Promise<string | null | undefined> {
+  const { workKind } = ticket
   try {
     const result = await convertIntakeItem({ orgId: ticket.orgId, intakeId: ticket.intakeId, projectId: ticket.projectId, workKind, actorSurface: 'system' })
     if ('error' in result) return result.status === 409 ? null : result.error
-    flowLog.info('flow started a ticket', { intakeId: ticket.intakeId, ruleId: ticket.ruleId, projectId: ticket.projectId, workKind })
+    flowLog.info('started a ticket', { intakeId: ticket.intakeId, projectId: ticket.projectId, workKind })
     // Best effort, as for a manual conversion: a failure never undoes the work.
     const pushed = await pushIntakeSourceUpdate({ intakeId: ticket.intakeId, workKind }, result.item)
       .catch((error: unknown) => ({ state: 'failed' as const, error: error instanceof Error ? error.message : String(error) }))
@@ -85,7 +86,7 @@ async function start(ticket: WaitingItem): Promise<string | null | undefined> {
     return undefined
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    flowLog.warn('flow could not start a ticket', { intakeId: ticket.intakeId, ruleId: ticket.ruleId, error: message })
+    flowLog.warn('could not start a ticket', { intakeId: ticket.intakeId, error: message })
     return message.slice(0, 300)
   }
 }

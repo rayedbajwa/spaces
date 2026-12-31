@@ -1350,6 +1350,21 @@ ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS work_kind TEXT NOT NUL
 ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS daily_limit INT NOT NULL DEFAULT 3 CHECK (daily_limit BETWEEN 1 AND 50);
 ALTER TABLE intake_routing_rules ADD COLUMN IF NOT EXISTS last_error TEXT;
 
+-- Inbox automation (lib/intake-autopilot.ts): one switch per organization, off
+-- until someone turns it on, and what it decided about each ticket.
+CREATE TABLE IF NOT EXISTS intake_autopilot (
+  org_id       UUID PRIMARY KEY REFERENCES organizations(org_id) ON DELETE CASCADE,
+  enabled      BOOLEAN NOT NULL DEFAULT false,
+  start_work   BOOLEAN NOT NULL DEFAULT true,
+  daily_limit  INT NOT NULL DEFAULT 5 CHECK (daily_limit BETWEEN 1 AND 50),
+  last_error   TEXT,
+  updated_by   UUID REFERENCES users(user_id) ON DELETE SET NULL,
+  updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE intake_items ADD COLUMN IF NOT EXISTS autopilot_hash TEXT;
+ALTER TABLE intake_items ADD COLUMN IF NOT EXISTS autopilot_at TIMESTAMPTZ;
+ALTER TABLE intake_items ADD COLUMN IF NOT EXISTS autopilot_json JSONB;
+
 CREATE TABLE IF NOT EXISTS intake_sources (
   source_id             UUID PRIMARY KEY,
   org_id                UUID NOT NULL REFERENCES organizations(org_id) ON DELETE CASCADE,

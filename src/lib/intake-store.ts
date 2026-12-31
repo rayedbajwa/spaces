@@ -18,6 +18,7 @@ import { maskOutput, maskOutputDeep, type GuardPolicy } from './guardrails'
 import { log } from './logger'
 import { evaluateRouting, type RoutingSuggestion } from './intake-routing'
 import { startSpecifyRun } from './run-start'
+import type { AutopilotVerdict } from './intake-autopilot'
 import {
   INTAKE_PRIORITIES,
   type ActorSurface,
@@ -55,6 +56,8 @@ export interface IntakeItem {
   lastSeenAt: string | null
   mergedIntoId: string | null
   raw: Record<string, unknown>
+  /** What inbox automation decided (intake-autopilot.ts); null until it has read the ticket. */
+  autopilot: AutopilotVerdict | null
   createdAt: string
   updatedAt: string
   suggestions?: RoutingSuggestion[]
@@ -111,6 +114,7 @@ const ITEM_COLS = `
   last_seen_at         AS "lastSeenAt",
   merged_into_id       AS "mergedIntoId",
   raw_json             AS raw,
+  autopilot_json       AS autopilot,
   created_at           AS "createdAt",
   updated_at           AS "updatedAt"
 `
@@ -531,6 +535,43 @@ export async function upsertIntakeSource(input: {
   return row!
 }
 
+/**
+ * Change an existing source. When what it watches changes, it reads from the
+ * start again: its old position would skip tickets the new scope covers.
+ * Returns 'taken' when another source already watches that scope.
+ */
+export async function updateIntakeSource(orgId: string, sourceId: string, patch: {
+  label?: string
+  scopeKey?: string
+  config?: Record<string, unknown>
+  enabled?: boolean
+  syncIntervalMinutes?: number
+}): Promise<IntakeSourceRow | 'taken' | undefined> {
+  const sql = getDb()
+  const config = patch.config === undefined ? null : sql.json(patch.config as never)
+  try {
+    const [row] = await sql<IntakeSourceRow[]>`
+      UPDATE intake_sources SET
+        label                 = COALESCE(${patch.label ?? null}, label),
+        scope_key             = COALESCE(${patch.scopeKey ?? null}, scope_key),
+        enabled               = COALESCE(${patch.enabled ?? null}, enabled),
+        sync_interval_minutes = COALESCE(${patch.syncIntervalMinutes ?? null}, sync_interval_minutes),
+        cursor_json           = CASE WHEN COALESCE(${config}::jsonb, config_json) = config_json THEN cursor_json ELSE '{}'::jsonb END,
+        last_sync_finished_at = CASE WHEN COALESCE(${config}::jsonb, config_json) = config_json THEN last_sync_finished_at ELSE NULL END,
+        last_sync_status      = CASE WHEN COALESCE(${config}::jsonb, config_json) = config_json THEN last_sync_status ELSE NULL END,
+        last_sync_error       = CASE WHEN COALESCE(${config}::jsonb, config_json) = config_json THEN last_sync_error ELSE NULL END,
+        config_json           = COALESCE(${config}::jsonb, config_json),
+        updated_at            = now()
+      WHERE org_id = ${orgId} AND source_id = ${sourceId}
+      RETURNING ${sql.unsafe(SOURCE_COLS)}
+    `
+    return row
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505') return 'taken'
+    throw error
+  }
+}
+
 export async function deleteIntakeSource(orgId: string, sourceId: string): Promise<boolean> {
   const rows = await getDb()`DELETE FROM intake_sources WHERE org_id = ${orgId} AND source_id = ${sourceId} RETURNING source_id`
   return rows.length > 0
@@ -562,15 +603,18 @@ export async function markSourceSyncFinished(input: {
   status: 'ok' | 'error'
   error?: string | null
   cursor?: Record<string, unknown>
+  /** What was read. If the source was edited meanwhile, it stays due and its position stays reset. */
+  config?: Record<string, unknown>
   stats?: Record<string, unknown>
 }): Promise<void> {
   const sql = getDb()
+  const current = sql`(${input.config ? sql.json(input.config as never) : null}::jsonb IS NULL OR config_json = ${input.config ? sql.json(input.config as never) : null}::jsonb)`
   await sql`
     UPDATE intake_sources SET
       last_sync_status      = ${input.status},
-      last_sync_finished_at = now(),
+      last_sync_finished_at = CASE WHEN ${current} THEN now() ELSE NULL END,
       last_sync_error       = ${input.error ?? null},
-      cursor_json           = COALESCE(${input.cursor ? sql.json(input.cursor as never) : null}, cursor_json),
+      cursor_json           = CASE WHEN ${current} THEN COALESCE(${input.cursor ? sql.json(input.cursor as never) : null}::jsonb, cursor_json) ELSE cursor_json END,
       last_sync_stats       = ${sql.json((input.stats ?? {}) as never)},
       updated_at            = now()
      WHERE source_id = ${input.sourceId} AND org_id = ${input.orgId}

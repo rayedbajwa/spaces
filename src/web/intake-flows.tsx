@@ -140,7 +140,7 @@ export function IntakeFlows({ projects, sourceLabel, isAdmin }: {
           <p className="muted intake-flow-note">Started work begins with the spec, which a person still approves before anything is built. A project takes one ticket at a time. If strangers can open tickets at the source, require a label that only your team can add.</p>
         </form>
       )}
-      {flows.length === 0 && !open && <p className="muted">No flows yet. Every ticket waits below until someone converts it.</p>}
+      {flows.length === 0 && !open && <p className="muted">No flows yet. Tickets wait below for a person, or for Automation when it is on.</p>}
       <div className="intake-flow-list">
         {flows.map((flow) => (
           <div key={flow.ruleId} className={`intake-flow ${flow.enabled ? '' : 'disabled'}`}>
