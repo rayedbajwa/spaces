@@ -267,6 +267,7 @@ a:hover { color: var(--accent-hover); }
 .project-table td small { display: block; color: var(--text-muted); font-size: 11.5px; margin-top: 2px; }
 .project-table td .automation-badge { margin-left: 6px; }
 .cell-feature { max-width: 320px; color: var(--text); }
+.intent-headline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .text-subtle { color: var(--text-subtle); }
 .small-button { padding: 5px 10px; font-size: 12px; white-space: nowrap; }
 

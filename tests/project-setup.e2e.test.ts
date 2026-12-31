@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { chromium, type Browser, type Page } from 'playwright'
 import { getDb } from '../src/lib/db'
 import { addRepo, createProject } from '../src/lib/project-registry'
-import { loadProjectSetups, markInterruptedSetups, recordProjectSetup } from '../src/lib/project-setup'
+import { loadProjectSetups, markInterruptedSetups, recordProjectSetup, stayAwake } from '../src/lib/project-setup'
 import { startProjectOnboarding } from '../src/lib/project-onboarding'
 import { SESSION_COOKIE } from '../src/lib/auth'
 import { createGuardrailsPageFixture } from './helpers/guardrails-page'
@@ -86,6 +86,46 @@ describe('a setup that failed', () => {
     } finally {
       await getDb()`DELETE FROM projects WHERE project_id = ${empty.projectId}`
     }
+  })
+
+  test('keeps its worker awake while it runs, and not after', async () => {
+    const sql = getDb()
+    const seen = async () => Date.parse(String((await sql<Array<{ at: Date }>>`SELECT last_seen_at AS at FROM project_workers WHERE project_id = ${project.projectId}`)[0]!.at))
+    await sql`INSERT INTO project_workers (project_id, last_seen_at) VALUES (${project.projectId}, now() - interval '1 hour') ON CONFLICT (project_id) DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`
+    const old = await seen()
+    const stop = stayAwake(project.projectId, 1_000)
+    await Bun.sleep(300)
+    const first = await seen()
+    expect(first).toBeGreaterThan(old)
+    await Bun.sleep(2_000)
+    const second = await seen()
+    expect(second).toBeGreaterThan(first)
+    stop()
+    await Bun.sleep(100)
+    const last = await seen()
+    await Bun.sleep(1_500)
+    expect(await seen()).toBe(last)
+    await sql`DELETE FROM project_workers WHERE project_id = ${project.projectId}`
+  })
+
+  test('a long intent takes two lines on the board, not the whole page', async () => {
+    const long = `Make "Create an account" visible on the sign-in screen **Problem** ${'Every call to action points at the sign-in page. '.repeat(60)}`
+    await page.route('**/api/board', async (route) => {
+      const response = await route.fetch()
+      const board = await response.json() as { columns: Array<{ cards: Array<{ projectNamespace: string; feature?: string }> }> }
+      for (const c of board.columns.flatMap((col) => col.cards)) if (c.projectNamespace === project.slug) c.feature = long
+      await route.fulfill({ response, json: board })
+    })
+    await page.goto(fixture.baseUrl)
+    for (const view of ['List', 'Board']) {
+      await page.getByRole('tab', { name: view, exact: true }).first().click({ timeout: 8_000 })
+      const headline = page.locator('.intent-headline').first()
+      await headline.waitFor({ timeout: 8_000 })
+      expect(await headline.innerText()).toBe('Make "Create an account" visible on the sign-in screen')
+      expect((await headline.boundingBox())!.height).toBeLessThan(50)
+      if (process.env.SETUP_SHOTS) await page.screenshot({ path: path.join(process.env.SETUP_SHOTS, `intent-${view}.png`) })
+    }
+    await page.unroute('**/api/board')
   })
 
   test('reruns from the project page', async () => {

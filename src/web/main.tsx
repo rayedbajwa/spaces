@@ -1,3 +1,4 @@
+import { intentHeadline } from './intent-text'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AuthRoot, json, navigate, useAuth } from './auth'
@@ -2710,7 +2711,7 @@ function App() {
                       <small>{card.projectNamespace}</small>
                     </td>
                     <td><span className="mini-badge idle">{column.title}</span></td>
-                    <td className="cell-feature">{card.featureScope && <span className={`scope-badge scope-${card.featureScope}`}>{scopeLabel(card.featureScope)}</span>}{card.feature || <span className="text-subtle">No active intent</span>}</td>
+                    <td className="cell-feature">{card.featureScope && <span className={`scope-badge scope-${card.featureScope}`}>{scopeLabel(card.featureScope)}</span>}{card.feature ? <span className="intent-headline" title={card.feature.slice(0, 600)}>{intentHeadline(card.feature)}</span> : <span className="text-subtle">No active intent</span>}</td>
                     <td>
                       <span className={`mini-badge ${card.latestRun?.status ?? 'idle'}`}>{card.status}</span>
                       {card.automationState && card.automationState.state !== 'idle' && card.automationState.state !== 'completed' && (
@@ -2833,7 +2834,7 @@ function App() {
                       {card.archivedAt && <span className="mini-badge archived">archived</span>}
                       {card.pausedAt && !card.archivedAt && <span className="mini-badge paused">paused</span>}
                     </div>
-                    <p className="board-card-copy">{card.featureScope && <span className={`scope-badge scope-${card.featureScope}`}>{scopeLabel(card.featureScope)}</span>}{card.feature || 'No active intent yet'}</p>
+                    <p className="board-card-copy">{card.featureScope && <span className={`scope-badge scope-${card.featureScope}`}>{scopeLabel(card.featureScope)}</span>}{card.feature ? <span className="intent-headline" title={card.feature.slice(0, 600)}>{intentHeadline(card.feature)}</span> : 'No active intent yet'}</p>
                     <div className="summary-grid">
                       <div><span>Project</span><strong>{card.projectNamespace}</strong></div>
                       <div><span>Agent</span><strong>{card.currentAgent}</strong></div>
@@ -2899,7 +2900,7 @@ function App() {
                     {projectDetail?.pausedAt && !projectDetail.archivedAt && <span className="mini-badge paused">paused</span>}
                   </div>
                   <h1 className="project-title">{selectedCardFresh.projectLabel}</h1>
-                  <p className="project-feature">{selectedCardFresh.featureScope && <span className={`scope-badge scope-${selectedCardFresh.featureScope}`}>{scopeLabel(selectedCardFresh.featureScope)}</span>}{selectedCardFresh.feature || 'No active intent yet'}</p>
+                  <p className="project-feature">{selectedCardFresh.featureScope && <span className={`scope-badge scope-${selectedCardFresh.featureScope}`}>{scopeLabel(selectedCardFresh.featureScope)}</span>}{selectedCardFresh.feature ? <span title={selectedCardFresh.feature.slice(0, 600)}>{intentHeadline(selectedCardFresh.feature)}</span> : 'No active intent yet'}</p>
                   <div className="team-chips">
                     <span className={`chip lane ${selectedCardFresh.status}`}><strong>{selectedCardFresh.status}</strong> lane</span>
                     <span className={`chip run ${selectedCardFresh.latestRun?.status ?? 'idle'}`}>
@@ -3018,7 +3019,7 @@ function App() {
                     // A New feature run can end without a spec (the agent will not invent one from
                     // a vague description): say so instead of a bare "no features".
                     selectedCardFresh.latestRun && selectedCardFresh.latestRun.stages?.includes('specify') && ['completed', 'error'].includes(selectedCardFresh.latestRun.status)
-                      ? <p className="empty-state">The last New intent run{selectedCardFresh.latestRun.feature ? <> (<q>{selectedCardFresh.latestRun.feature}</q>)</> : null} ended without a spec. The agent needs a real description to write one: who does what, and how you'll know it works. Check its reasoning in the Assistant tab, then start again with ＋ New intent.</p>
+                      ? <p className="empty-state">The last New intent run{selectedCardFresh.latestRun.feature ? <> (<q>{intentHeadline(selectedCardFresh.latestRun.feature)}</q>)</> : null} ended without a spec. The agent needs a real description to write one: who does what, and how you'll know it works. Check its reasoning in the Assistant tab, then start again with ＋ New intent.</p>
                       : <p className="empty-state">No intents yet. Start one to write its spec.</p>
                   )}
                   <div className="feature-rows">
@@ -4901,7 +4902,7 @@ function AiAgentOutputBar({
               <p className="panel-subtitle dock-summary" style={{ margin: '4px 0 0' }}>
                 {failed
                   ? (currentRun?.interrupted ? `The worker restarted during ${currentRun.stage ?? 'the run'}; retry continues from that stage.` : `Failed${currentRun?.stage ? ` at ${currentRun.stage}` : ''}: ${currentRun?.error?.split('\n')[0]?.slice(0, 160) ?? 'no error detail recorded'}`)
-                  : currentRun?.executiveSummary || (currentRun ? `${currentRun.pipeline ?? 'pipeline'} · ${currentRun.feature ?? 'no intent'}` : 'No active or loaded run yet.')}
+                  : currentRun?.executiveSummary || (currentRun ? `${currentRun.pipeline ?? 'pipeline'} · ${currentRun.feature ? intentHeadline(currentRun.feature) : 'no intent'}` : 'No active or loaded run yet.')}
               </p>
               {currentRun?.tasks && currentRun.tasks.total > 0 && (
                 <div className="dock-tasks" title={`${currentRun.tasks.done} of ${currentRun.tasks.total} tasks ticked off in tasks.md`}>

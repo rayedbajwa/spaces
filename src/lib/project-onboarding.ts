@@ -8,7 +8,7 @@ import { getDb } from './db'
 import { getProject, getRepo } from './project-registry'
 import { suggestRepositoriesAndWorkAreas } from './suggestions'
 import { orgIdForProject } from './orgs'
-import { recordProjectSetup } from './project-setup'
+import { recordProjectSetup, stayAwake } from './project-setup'
 import { log } from './logger'
 
 const execFileAsync = promisify(execFile)
@@ -144,6 +144,7 @@ export function startProjectOnboarding(project: ProjectRow, options: { model?: s
   }
   jobs.set(project.projectId, snapshot)
 
+  const rest = stayAwake(project.projectId)
   const job = remember(snapshot)
     .then(() => runOnboarding(project, snapshot, options))
     .catch((error) => {
@@ -153,6 +154,7 @@ export function startProjectOnboarding(project: ProjectRow, options: { model?: s
       return snapshot
     })
     .finally(async () => {
+      rest()
       snapshot.finishedAt = new Date().toISOString()
       touch(snapshot)
       await remember(snapshot)
