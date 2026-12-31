@@ -1586,3 +1586,6 @@ CREATE TABLE IF NOT EXISTS artifact_handoff_events (
   created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS artifact_handoff_events_project_idx ON artifact_handoff_events (project_id, created_at DESC);
+
+-- How the project's setup last ended (lib/project-setup.ts); null when it was never recorded.
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS setup_json JSONB;
