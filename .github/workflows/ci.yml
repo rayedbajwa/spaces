@@ -65,7 +65,7 @@ jobs:
         # and the dispatcher concurrency tests get flakier when other processes
         # touch project_jobs on the same DB, so we run smoke tests in a
         # separate step below with the server up.
-        run: bun test tests/crypto-vault.test.ts tests/oauth.test.ts tests/dispatcher.test.ts tests/model-router.test.ts tests/context-compactor.test.ts tests/board-drop.test.ts tests/project-responsibilities.test.ts tests/project-responsibilities.integration.test.ts tests/project-responsibilities.workflow.test.ts tests/implement-loop.test.ts tests/implement-progress.test.ts tests/verification-summary.test.ts
+        run: bun test tests/crypto-vault.test.ts tests/oauth.test.ts tests/dispatcher.test.ts tests/model-router.test.ts tests/context-compactor.test.ts tests/board-drop.test.ts tests/project-setup.test.ts tests/project-responsibilities.test.ts tests/project-responsibilities.integration.test.ts tests/project-responsibilities.workflow.test.ts tests/implement-loop.test.ts tests/implement-progress.test.ts tests/verification-summary.test.ts
 
       - name: Start web server for smoke tests
         env:
@@ -147,7 +147,7 @@ jobs:
           DATABASE_URL: postgres://aidlc:aidlc@localhost:5432/aidlc
           ENCRYPTION_KEY: ci-test-encryption-key-not-a-real-secret-value
           RESPONSIBILITY_BASE_URL: http://localhost:3100
-        run: bun test tests/project-responsibilities.e2e.test.ts tests/guardrails-page.e2e.test.ts tests/agent-bar.e2e.test.ts
+        run: bun test tests/project-responsibilities.e2e.test.ts tests/guardrails-page.e2e.test.ts tests/agent-bar.e2e.test.ts tests/project-setup.e2e.test.ts
 
       # The Railway deployment suites (unit + HTTP + browser) start their own
       # server on :3369 and a mock GraphQL endpoint, so they run after the

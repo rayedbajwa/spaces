@@ -392,6 +392,7 @@ type ProjectJob = { jobId: string; kind: string; status: string; displayStatus: 
 type OpenPullRequestLink = { githubRepo: string; number: number; url: string; title: string; draft: boolean }
 
 type BoardCard = {
+  projectId?: string
   projectNamespace: string
   projectLabel: string
   projectPath: string
@@ -432,6 +433,8 @@ type BoardCard = {
     /** Checks only a person can run; the acceptance note starts with them. */
     checklist?: string[]
   }
+  /** Setup is running; the first step comes after it. */
+  settingUp?: boolean
   artifactLinks: BoardArtifactLink[]
   archivedAt?: string
   pausedAt?: string
@@ -2224,6 +2227,22 @@ function App() {
     await executeStep(rec.step, rec.tab, card)
   }
 
+  /** Clone, learn and prepare the project again after its setup failed. */
+  async function rerunSetup(card: BoardCard) {
+    setBusy(true)
+    setStartingStep('setup')
+    try {
+      await postJson(`/api/projects/${card.projectId}/onboarding`, {})
+      setStatusMessage(`Setting up ${card.projectLabel} again. This takes a few minutes.`)
+      await refreshBoard()
+    } catch (error) {
+      setStatusMessage(`Could not rerun setup: ${toMessage(error)}`)
+    } finally {
+      setBusy(false)
+      setStartingStep(null)
+    }
+  }
+
   /**
    * Kick off a pipeline step. Normally scoped to the currently-open project
    * (via selectedProjectNamespace). Pass `targetCard` to run against a
@@ -2238,6 +2257,12 @@ function App() {
     if (step === 'accept') {
       const card = targetCard ?? board.columns.flatMap((column) => column.cards).find((c) => c.projectNamespace === namespace)
       if (card) await acceptFeature(card)
+      return
+    }
+    // Setup is not a pipeline stage either: it runs on its own, without a run.
+    if (step === 'setup') {
+      const card = targetCard ?? board.columns.flatMap((column) => column.cards).find((c) => c.projectNamespace === namespace)
+      if (card) await rerunSetup(card)
       return
     }
     // If we're running for a different project than the one currently open,
@@ -2724,7 +2749,7 @@ function App() {
                         >
                           {card.recommendedAction.label}
                         </button>
-                      ) : <span className="text-subtle">—</span>}
+                      ) : <span className="text-subtle">{card.settingUp ? 'Setting up…' : '—'}</span>}
                     </td>
                   </tr>
                 ))}
@@ -2915,6 +2940,14 @@ function App() {
 
             <div className="modal-body">
 
+            {selectedCardFresh.settingUp && (
+              <div className="recommended-banner" role="status">
+                <div>
+                  <strong><Spinner /> Setting up the project</strong>
+                  <p>Cloning, learning the code and preparing it for development. This takes a few minutes; the first step appears here when it is done.</p>
+                </div>
+              </div>
+            )}
             {selectedCardFresh.recommendedAction && (
               <div className="recommended-banner">
                 <div>
@@ -3996,7 +4029,10 @@ function App() {
               parallelJob={qaOverview?.currentJob}
               nextStep={(() => {
                 // Derive the next actionable step from artifact state (highest-milestone rule).
-                if (!selectedCardFresh) return undefined
+                if (!selectedCardFresh || selectedCardFresh.settingUp) return undefined
+                if (selectedCardFresh.recommendedAction?.step === 'setup') {
+                  return { step: 'setup', label: 'Set the project up again.', reason: selectedCardFresh.recommendedAction.reason }
+                }
                 if (!hasArtifact('Initialized')) return { step: 'init', label: 'Initialize the project scaffolding.', reason: 'No .specify/ or AGENTS.md yet.' }
                 if (!hasArtifact('Specified')) return { step: 'specify', label: 'Write the intent’s specification.', reason: 'No spec.md found.' }
                 if (!hasArtifact('Planned')) return { step: 'plan', label: 'Design the implementation plan.', reason: 'Spec exists but no plan.md.' }

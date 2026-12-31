@@ -57,7 +57,7 @@ export function stepForColumn(lane: BoardStatus): string | null {
  */
 export function stepsForColumn(lane: BoardStatus): string[] {
   switch (lane) {
-    case 'initialized':  return ['init']
+    case 'initialized':  return ['init', 'setup']
     case 'specified':    return ['specify']
     case 'planned':      return ['plan']
     case 'tasked':       return ['tasks']

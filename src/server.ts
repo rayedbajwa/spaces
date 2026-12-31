@@ -139,6 +139,7 @@ import {
 import { GitHubNotConnectedError, listGitHubRepos, scheduleRepoClone, workspaceRoot } from './lib/github'
 import { conventional, currentBranch as gitCurrentBranch, defaultBranch as gitDefaultBranch, ensureIgnored, publishBranchAsPullRequest, pullRequestBody, switchToFeatureBranch } from './lib/pull-requests'
 import { getOnboardingSnapshot, refreshRepositoryKnowledge, startProjectOnboarding } from './lib/project-onboarding'
+import { loadProjectSetups, markInterruptedSetups, recordProjectSetup, setupFailure, setupState } from './lib/project-setup'
 import {
   getKnowledgeItem,
   KnowledgeSourceNotConnectedError,
@@ -342,12 +343,16 @@ if (isProjectRole()) {
   void (async () => {
     const projectId = workerProjectId()!
     const bootstrap = await takeWorkerBootstrap(projectId)
-    if (!bootstrap) return
+    if (!bootstrap) {
+      await markInterruptedSetups(projectId)
+      return
+    }
     const project = await projGet(projectId)
     if (project) await bootstrapProjectWorkspace(project, bootstrap)
     serverLog.info('project worker bootstrapped', { projectId })
   })().catch((error) => serverLog.warn('project worker bootstrap failed', { error: error instanceof Error ? error.message : String(error) }))
 }
+if (spacesRole() === 'all') void markInterruptedSetups().catch(() => undefined)
 if (!isProjectRole()) void recoverInterruptedImports().then((n) => { if (n > 0) serverLog.warn('marked interrupted knowledge imports as failed', { count: n }) }).catch(() => undefined)
 // Keep the GitHub repository catalog fresh (on boot when connected, then every 6h).
 {
@@ -1152,6 +1157,7 @@ async function route(req: Request): Promise<Response> {
     if (isWebRole() && workerPlatform()) {
       // The worker does not exist yet: it runs this bootstrap once it is up.
       await recordWorkerBootstrap(project.projectId, onboardingInput)
+      await recordProjectSetup(project.projectId, { status: 'running' })
       void provisionProjectWorker(project.projectId).catch(() => undefined)
       const detail = await projGetDetail(project.projectId)
       return sendJson(201, { ...detail, onboarding: getOnboardingSnapshot(project.projectId), worker: 'provisioning' })
@@ -1223,7 +1229,10 @@ async function route(req: Request): Promise<Response> {
     if (project.archivedAt) return sendJson(409, { error: 'This project is archived. Unarchive it before re-running onboarding.' })
     if ((await configuredProvidersFor(await orgIdOf())).length === 0) return sendJson(409, { error: 'No model provider key is set. Add an Anthropic, OpenAI or OpenRouter key under Organization → Models first.', code: 'no_provider_key' })
     const body = await readJson<{ model?: string }>(req)
-    void startProjectOnboarding(project, { model: body.model?.trim() || await defaultModel(await orgIdOf()) })
+    const model = body.model?.trim() || await defaultModel(await orgIdOf())
+    // Before answering, so the board's next read no longer offers the rerun.
+    await recordProjectSetup(projectId, { status: 'running' })
+    void startProjectOnboarding(project, { model })
     return sendJson(202, getOnboardingSnapshot(projectId))
   }
 
@@ -4664,12 +4673,13 @@ async function internalRoute(req: Request, method: string, url: URL): Promise<Re
 
 async function buildBoard(projectRows: ProjectRow[]): Promise<BoardResponse> {
   const registry = await import('./lib/project-registry')
-  const [reposByProject, boardRuns, usageByProject, states, deployments] = await Promise.all([
+  const [reposByProject, boardRuns, usageByProject, states, deployments, setups] = await Promise.all([
     registry.listReposForProjects(projectRows.map((p) => p.projectId)),
     listBoardRuns(projectRows.map((p) => p.slug)),
     summarizeUsageForProjects(projectRows.map((p) => p.slug)),
     loadProjectStates<ProjectArtifacts>(projectRows.map((p) => p.projectId)),
     getProjectDeployments(projectRows.map((p) => p.projectId)).catch(() => new Map()),
+    loadProjectSetups(projectRows.map((p) => p.projectId)),
   ])
   const runBySlug = new Map(boardRuns.map((row) => [row.projectNamespace, row]))
   const cards: BoardCard[] = []
@@ -4728,8 +4738,13 @@ async function buildBoard(projectRows: ProjectRow[]): Promise<BoardResponse> {
     const deployment = deployments.get(row.projectId)
     artifacts.deploymentLinked = Boolean(deployment?.target)
     artifacts.deploymentStatus = deploymentLaneStatus(deployment)
+    const runInFlight = Boolean(latestRun && (latestRun.status === 'running' || latestRun.status === 'paused'))
+    // Setup comes before everything else: until it worked, a project without a
+    // spec stays in the first lane. Later it no longer holds the work back.
+    const setup = setups.get(row.projectId)
+    const setupNow = artifacts.specified || runInFlight ? 'none' : setupState(setup)
     const status = laneForProject({
-      initialized: artifacts.initialized,
+      initialized: artifacts.initialized && setupNow === 'none',
       specified: artifacts.specified,
       planned: artifacts.planned,
       tasked: artifacts.tasked,
@@ -4745,6 +4760,7 @@ async function buildBoard(projectRows: ProjectRow[]): Promise<BoardResponse> {
     })
 
     cards.push({
+      projectId: row.projectId,
       projectNamespace: project.namespace,
       projectLabel: project.label,
       projectPath: project.path,
@@ -4761,7 +4777,10 @@ async function buildBoard(projectRows: ProjectRow[]): Promise<BoardResponse> {
       },
       // The next step the project can take, from its artifacts; nothing while a
       // run is in flight (the agent bar owns that moment).
-      recommendedAction: latestRun && (latestRun.status === 'running' || latestRun.status === 'paused') ? undefined : nextStepFor(artifacts),
+      recommendedAction: runInFlight || setupNow === 'running' ? undefined
+        : setupNow === 'failed' ? { step: 'setup', label: 'Rerun setup', tab: 'specs', reason: setupFailure(setup!) }
+          : nextStepFor(artifacts),
+      ...(setupNow === 'running' ? { settingUp: true } : {}),
       updatedAt: latestRun?.updatedAt ?? project.lastUpdated,
       // The feature the project is on, by its spec's title; the run's description until a spec exists.
       feature: artifacts.currentFeature?.title ?? latestRun?.feature,
@@ -6141,8 +6160,8 @@ interface GateReadinessRecord {
 }
 
 interface RecommendedActionRecord {
-  /** A pipeline stage to run, or 'accept' to record that a person accepts the feature as it stands. */
-  step: StageName | 'accept'
+  /** A pipeline stage to run, 'accept' to record that a person accepts the feature as it stands, or 'setup' to set the project up again. */
+  step: StageName | 'accept' | 'setup'
   label: string
   /** Deliver opens the Releasing tab; review and verify open QA. */
   tab: GateReadinessRecord['tab'] | 'releasing'
@@ -6152,6 +6171,7 @@ interface RecommendedActionRecord {
 }
 
 interface BoardCard {
+  projectId?: string
   projectNamespace: string
   projectLabel: string
   projectPath: string
@@ -6168,6 +6188,8 @@ interface BoardCard {
   pullRequests?: OpenPullRequestLink[]
   automationState?: AutomationStateRecord
   recommendedAction?: RecommendedActionRecord
+  /** Setup is running; the first step comes after it. */
+  settingUp?: boolean
   updatedAt: string
   feature?: string
   /** The current intent's scope (bugfix, feature, mvp, …). */
