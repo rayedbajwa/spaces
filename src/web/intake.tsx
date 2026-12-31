@@ -1,3 +1,4 @@
+import { IntakeAutopilot } from './intake-autopilot'
 import { IntakeFlows } from './intake-flows'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { json, navigate, useAuth } from './auth'
@@ -26,6 +27,7 @@ interface IntakeItem {
   matchedRuleId: string | null; ruleOverridden: boolean
   suggestedProjectId: string | null; suggestedTeamId: string | null; suggestedPriority: Priority | null
   firstSeenAt: string; lastSeenAt: string | null
+  autopilot: { action: 'start' | 'ask'; projectId: string | null; workKind: 'feature' | 'bugfix'; reason: string; startedAt?: string } | null
 }
 interface SourceRow { sourceId: string; kind: string; label: string; enabled: boolean; scopeKey: string; config: Record<string, unknown>; syncIntervalMinutes: number; lastSyncStatus: string | null; lastSyncError: string | null; lastSyncFinishedAt: string | null }
 
@@ -53,6 +55,21 @@ function configForSource(kind: string, scope: string): Record<string, unknown> {
     default: return {}
   }
 }
+
+/** The scope field of a saved source: the reverse of configForSource. */
+function scopeOfSource({ kind, scopeKey, config }: SourceRow): string {
+  const list = (value: unknown): string => (Array.isArray(value) ? value.join(', ') : '')
+  switch (kind) {
+    case 'github': return `${list(config.repos)}${config.label ? ` label:${String(config.label)}` : ''}`.trim()
+    case 'jira': return list(config.projects)
+    case 'linear': return typeof config.teamKey === 'string' ? config.teamKey : ''
+    case 'datadog': return list(config.tags)
+    default: return scopeKey === 'all' ? '' : scopeKey
+  }
+}
+
+/** Settings the scope field owns; anything else saved on a source is kept when it is edited. */
+const SCOPE_KEYS = ['repos', 'label', 'projects', 'teamKey', 'tags']
 interface ProjectOption { projectId: string; name: string; slug: string }
 
 const PRIORITIES: Priority[] = ['urgent', 'high', 'normal', 'low']
@@ -75,6 +92,7 @@ export function IntakePage() {
   const [sourceLabel, setSourceLabel] = useState('')
   const [sourceScope, setSourceScope] = useState('')
   const [savingSource, setSavingSource] = useState(false)
+  const [editing, setEditing] = useState<SourceRow | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -122,11 +140,36 @@ export function IntakePage() {
     }
   }
 
+  const closeSourceForm = (): void => {
+    setShowSourceForm(false)
+    setEditing(null)
+    setSourceLabel('')
+    setSourceScope('')
+  }
+
+  const editSource = (source: SourceRow): void => {
+    setEditing(source)
+    setSourceKind(source.kind)
+    setSourceLabel(source.label)
+    setSourceScope(scopeOfSource(source))
+    setShowSourceForm(true)
+  }
+
   const saveSource = async (): Promise<void> => {
     setSavingSource(true)
     setMessage(null)
     try {
-      await json('/api/intake/sources', {
+      if (editing) {
+        const kept = Object.fromEntries(Object.entries(editing.config).filter(([key]) => !SCOPE_KEYS.includes(key)))
+        const scopeChanged = sourceScope.trim() !== scopeOfSource(editing)
+        await json(`/api/intake/sources/${encodeURIComponent(editing.sourceId)}`, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            label: sourceLabel.trim() || SOURCE_LABEL[sourceKind],
+            ...(scopeChanged ? { scopeKey: sourceScope.trim() || 'all', config: { ...kept, ...configForSource(sourceKind, sourceScope) } } : {}),
+          }),
+        })
+      } else await json('/api/intake/sources', {
         method: 'PUT',
         body: JSON.stringify({
           kind: sourceKind,
@@ -136,10 +179,8 @@ export function IntakePage() {
           enabled: true,
         }),
       })
-      setMessage(`${SOURCE_LABEL[sourceKind]} source added. New work will appear here as it syncs.`)
-      setShowSourceForm(false)
-      setSourceLabel('')
-      setSourceScope('')
+      setMessage(`${SOURCE_LABEL[sourceKind]} source ${editing ? 'saved' : 'added'}. New work will appear here as it syncs.`)
+      closeSourceForm()
       await load()
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error))
@@ -208,14 +249,14 @@ export function IntakePage() {
       <section className="panel card intake-sources" aria-label="Source health">
         <div className="intake-sources-head">
           <h2 className="section-title">Sources</h2>
-          {isAdmin && <button type="button" className="secondary-button" onClick={() => setShowSourceForm((open) => !open)}>{showSourceForm ? 'Cancel' : 'Add source'}</button>}
+          {isAdmin && <button type="button" className="secondary-button" onClick={() => { if (showSourceForm) closeSourceForm(); else setShowSourceForm(true) }}>{showSourceForm ? 'Cancel' : 'Add source'}</button>}
         </div>
         <p className="panel-subtitle">Connection health for the tools that feed this inbox. Add a watched scope below; new work arrives automatically as that scope syncs.</p>
         {isAdmin && showSourceForm && (
           <form className="intake-source-form" onSubmit={(e) => { e.preventDefault(); void saveSource() }}>
             <label className="intake-action">
               Source
-              <select value={sourceKind} onChange={(e) => setSourceKind(e.target.value)}>
+              <select value={sourceKind} disabled={editing !== null} onChange={(e) => setSourceKind(e.target.value)}>
                 {SOURCE_KINDS.map((kind) => <option key={kind} value={kind}>{SOURCE_LABEL[kind]}</option>)}
               </select>
             </label>
@@ -227,7 +268,8 @@ export function IntakePage() {
               Watched scope
               <input value={sourceScope} placeholder={SOURCE_SCOPE_HINT[sourceKind]} onChange={(e) => setSourceScope(e.target.value)} />
             </label>
-            <button type="submit" className="primary-button" disabled={savingSource}>{savingSource ? 'Adding…' : 'Add watched scope'}</button>
+            <button type="submit" className="primary-button" disabled={savingSource}>{editing ? (savingSource ? 'Saving…' : 'Save changes') : savingSource ? 'Adding…' : 'Add watched scope'}</button>
+            {editing && <p className="muted intake-flow-note">Changing what it watches reads that scope from the start. Tickets already in the inbox stay.</p>}
           </form>
         )}
         {sources.length === 0 && (
@@ -248,6 +290,7 @@ export function IntakePage() {
               </button>
               {isAdmin && (
                 <span className="intake-source-actions">
+                  <button type="button" className="link-button" disabled={busy === source.sourceId} aria-label={`Edit ${source.label}`} onClick={() => editSource(source)}>Edit</button>
                   <button type="button" className="link-button" disabled={busy === source.sourceId} onClick={() => void toggleSource(source)}>{source.enabled ? 'Disable' : 'Enable'}</button>
                   <button type="button" className="link-button" disabled={busy === source.sourceId} onClick={() => void removeSource(source)}>Remove</button>
                 </span>
@@ -256,6 +299,8 @@ export function IntakePage() {
           ))}
         </div>
       </section>
+
+      <IntakeAutopilot isAdmin={isAdmin} onProgress={load} />
 
       <IntakeFlows projects={projects} sourceLabel={SOURCE_LABEL} isAdmin={isAdmin} />
 
@@ -287,6 +332,12 @@ export function IntakePage() {
                 {item.matchedRuleId && !item.ruleOverridden && <span className="intake-rule">matched by routing rule</span>}
                 {item.ruleOverridden && <span className="intake-rule overridden">Manual override</span>}
               </div>
+              {item.autopilot && (
+                <p className="intake-verdict">
+                  <strong>{item.autopilot.startedAt ? 'Started automatically' : item.autopilot.action === 'start' ? 'Ready to start' : 'Needs you'}</strong>
+                  {item.autopilot.projectId ? ` · ${item.autopilot.workKind} in ${projects.find((p) => p.projectId === item.autopilot?.projectId)?.name ?? 'a project'}` : ''}: {item.autopilot.reason}
+                </p>
+              )}
               {view === 'new' && (
                 <div className="intake-item-actions">
                   <label className="intake-action">

@@ -84,7 +84,7 @@ describe('intake queue', () => {
     const page = await context.newPage()
     await page.goto(`${baseUrl}/integrations/intake`, { waitUntil: 'domcontentloaded' })
     await page.getByRole('button', { name: 'Add source' }).click()
-    const form = page.locator('.intake-source-form')
+    const form = page.locator('.intake-sources .intake-source-form')
     await form.locator('select').selectOption('jira')
     await form.locator('input').nth(0).fill(sourceLabel)
     await form.locator('input').nth(1).fill(`OPS-${suffix}`)
@@ -96,10 +96,42 @@ describe('intake queue', () => {
     expect(row?.kind).toBe('jira')
     expect(row?.scopeKey).toBe(`OPS-${suffix}`)
     expect(row?.enabled).toBe(true)
+    // Edit it: the form opens filled in, and the same source changes.
+    await page.getByRole('button', { name: `Edit ${sourceLabel}` }).click()
+    expect(await form.locator('input').nth(1).inputValue()).toBe(`OPS-${suffix}`)
+    await form.locator('input').nth(1).fill(`OPS-${suffix}, ENG`)
+    if (process.env.FLOW_SHOT) await page.screenshot({ path: `${process.env.FLOW_SHOT}-edit.png` })
+    await page.getByRole('button', { name: 'Save changes' }).click()
+    await page.getByText('Jira source saved').waitFor()
+    const edited = await getDb()`SELECT config_json AS config FROM intake_sources WHERE org_id = ${orgA} AND label = ${sourceLabel}`
+    expect(edited.map((r) => r.config)).toEqual([{ projects: [`OPS-${suffix}`, 'ENG'] }])
     // Disable it from the row and confirm the state persists.
     await page.getByRole('button', { name: 'Disable' }).first().click()
     await page.getByText('disabled').first().waitFor({ timeout: 60_000 })
     await page.close()
+  })
+})
+
+describe('automation', () => {
+  test('an admin switches it on and off, and sees what it decided', async () => {
+    const page = await context.newPage()
+    try {
+      await getDb()`UPDATE intake_items SET autopilot_json = ${getDb().json({ action: 'ask', projectId: null, workKind: 'bugfix', priority: 'urgent', reason: 'No project clearly fits.' })} WHERE intake_id = ${item.intakeId}`
+      await page.goto(`${baseUrl}/integrations/intake`, { waitUntil: 'domcontentloaded' })
+      await page.getByText('Needs you').waitFor()
+      const toggle = page.getByRole('switch', { name: 'Work the inbox automatically' })
+      expect(await toggle.getAttribute('aria-checked')).toBe('false')
+      await toggle.click()
+      await page.getByText('of up to 5 in the last 24 hours').waitFor()
+      if (process.env.FLOW_SHOT) await page.screenshot({ path: `${process.env.FLOW_SHOT}-auto.png`, fullPage: true })
+      expect((await getDb()`SELECT enabled, start_work FROM intake_autopilot WHERE org_id = ${orgA}`)[0]).toMatchObject({ enabled: true, start_work: true })
+      await toggle.click()
+      await page.getByText('AI picks the project').waitFor()
+      expect((await getDb()`SELECT enabled FROM intake_autopilot WHERE org_id = ${orgA}`)[0]!.enabled).toBe(false)
+    } finally {
+      await getDb()`DELETE FROM intake_autopilot WHERE org_id = ${orgA}`
+      await page.close()
+    }
   })
 })
 

@@ -105,15 +105,18 @@ const OPENROUTER_FALLBACK_MODEL = process.env.COMPACT_MODEL_OPENROUTER_FALLBACK 
  * reasoning before any text, so 800 often ended with empty content.
  */
 const COMPACT_COMPLETION_TOKENS = 4000
+/** A provider that hangs must not hold up its caller. */
+const SMALL_MODEL_TIMEOUT_MS = 90_000
 
 /**
  * One-shot summarization call with whatever key the organization has:
  * Anthropic's Messages API, or the OpenAI-compatible chat endpoints of OpenAI
  * and OpenRouter. Deliberately not using the Pi SDK — a small, dependency-free
  * call is enough for a summary, and it must not depend on one provider, since
- * a tenant routing through OpenRouter has no Anthropic key at all.
+ * a tenant routing through OpenRouter has no Anthropic key at all. Inbox
+ * automation (intake-autopilot.ts) sorts tickets with the same call.
  */
-async function summarizeOnce(rawPrompt: string, orgId?: string): Promise<string> {
+export async function askSmallModel(rawPrompt: string, orgId?: string): Promise<string> {
   // AI data guardrails: the handoff is summarized without its secrets and personal data.
   const { loadGuardPolicy } = await import('./guardrails-policy')
   const { maskOutput } = await import('./guardrails')
@@ -127,6 +130,7 @@ async function summarizeOnce(rawPrompt: string, orgId?: string): Promise<string>
       method: 'POST',
       headers: { 'x-api-key': keys.anthropic, 'anthropic-version': ANTHROPIC_VERSION, 'content-type': 'application/json' },
       body: JSON.stringify({ model: COMPACT_MODEL, max_tokens: 800, messages: [{ role: 'user', content: prompt }] }),
+      signal: AbortSignal.timeout(SMALL_MODEL_TIMEOUT_MS),
     })
     if (!res.ok) throw new Error(`Anthropic ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
     const data = (await res.json()) as { content?: Array<{ type: string; text?: string }> }
@@ -149,6 +153,7 @@ async function summarizeOnce(rawPrompt: string, orgId?: string): Promise<string>
       method: 'POST',
       headers: { Authorization: `Bearer ${openAiCompatible.key}`, 'content-type': 'application/json' },
       body: JSON.stringify({ model, max_completion_tokens: COMPACT_COMPLETION_TOKENS, messages: [{ role: 'user', content: prompt }], ...extra }),
+      signal: AbortSignal.timeout(SMALL_MODEL_TIMEOUT_MS),
     })
     if (!res.ok) throw new Error(`${openAiCompatible.label} ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
     const data = (await res.json()) as { model?: string; choices?: Array<{ finish_reason?: string; message?: { content?: string } }> }
@@ -278,7 +283,7 @@ Instructions:
 
 ${input.tail}
 `
-    const summary = await withHandoffFacts(await summarizeOnce(prompt, input.orgId), input.tail)
+    const summary = await withHandoffFacts(await askSmallModel(prompt, input.orgId), input.tail)
     compactorLog.debug('compacted stage tail', {
       hash,
       stage: input.stage,

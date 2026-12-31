@@ -30,6 +30,29 @@ duplicate, so an alert storm aggregates into one item.
   connector fetch marks the source unhealthy and stops new arrivals from it,
   while already-queued items stay.
 
+### Automation
+
+One switch in the Work inbox, off until an owner or admin turns it on. While it
+is on, a small AI model reads each waiting ticket and decides the project,
+whether it is a feature or a bugfix, a priority if the ticket has none, and
+whether it is clear enough to start. The ticket shows the decision and reason.
+
+- Clear tickets start at `specify`, one per project at a time and within a daily
+  limit, so a person still approves the spec before anything is built. It can
+  also be set to sort only.
+- Vague tickets, questions, repeats and tickets that fit no project wait for a
+  person. Automation never dismisses or merges anything.
+- A GitHub issue is only started when its author is an owner, member or
+  collaborator. Other tools do not say this, so if outsiders can open tickets
+  there, such as through a Jira help desk, choose sort only.
+- Flows go first: a ticket a flow claimed, even one it leaves waiting, is not
+  touched. Neither is one a person overrode or restored.
+- An edited ticket is read again. At most 200 tickets are read a day.
+- Turning it off stops new work at once. Work already started continues.
+
+It uses the organization's own provider key, and ticket text passes through the
+**Data guardrails** first. The code is `src/lib/intake-autopilot.ts`.
+
 ### Flows
 
 A flow says which tickets become work, whatever tool they come from: source,
@@ -123,6 +146,8 @@ delivery never changes a run's state.
 |---|---|
 | `GET` / `PATCH /api/intake` | List the queue / change priority or routing override. |
 | `GET` / `PUT /api/intake/sources` | List / configure watched sources. |
+| `PATCH` / `DELETE /api/intake/sources/:id` | Edit / remove a source. A changed scope is read from the start. |
+| `GET` / `PUT /api/intake/autopilot` | Read / change inbox automation. |
 | `GET` / `PUT /api/intake/routing-rules` | List / replace routing rules. |
 | `POST /api/intake/:id/{convert,dismiss,restore,merge}` | Triage actions. |
 | `POST /api/integrations/datadog/{verify,token}` | Verify / connect Datadog. |

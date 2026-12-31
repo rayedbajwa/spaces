@@ -173,3 +173,21 @@ describe('guardrails at the inbound boundary', () => {
     }
   })
 })
+
+describe('a source edited while it syncs', () => {
+  test('keeps its reset position and stays due', async () => {
+    const { markSourceSyncFinished, updateIntakeSource, upsertIntakeSource } = await import('../src/lib/intake-store')
+    const source = await upsertIntakeSource({ orgId: orgA, kind: 'jira', label: 'Race', scopeKey: `race-${randomUUID()}`, config: { projects: ['A'] }, enabled: false })
+    const finish = () => markSourceSyncFinished({ sourceId: source.sourceId, orgId: orgA, status: 'ok', config: { projects: ['A'] }, cursor: { updatedAt: 'x' } })
+    const row = async () => (await getDb()`SELECT cursor_json AS cursor, last_sync_finished_at AS at FROM intake_sources WHERE source_id = ${source.sourceId}`)[0]!
+    try {
+      await finish()
+      expect((await row()).cursor).toEqual({ updatedAt: 'x' })
+      await updateIntakeSource(orgA, source.sourceId, { config: { projects: ['B'] } })
+      await finish()
+      expect(await row()).toMatchObject({ cursor: {}, at: null })
+    } finally {
+      await getDb()`DELETE FROM intake_sources WHERE source_id = ${source.sourceId}`
+    }
+  })
+})
