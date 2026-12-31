@@ -38,6 +38,19 @@ export async function markInterruptedSetups(projectId?: string): Promise<number>
   return rows.length
 }
 
+/**
+ * Keep the project's worker from being put to sleep while its setup runs. A
+ * platform stops a service without outbound traffic (Railway, after 10 minutes)
+ * or without a recent sign of life (lib/worker-sleep.ts), and a long build
+ * gives neither. Returns how to stop.
+ */
+export function stayAwake(projectId: string, everyMs = 60_000): () => void {
+  const beat = () => getDb()`UPDATE project_workers SET last_seen_at = now() WHERE project_id = ${projectId}`.then(() => undefined, () => undefined)
+  void beat()
+  const timer = setInterval(() => void beat(), everyMs)
+  return () => clearInterval(timer)
+}
+
 export async function loadProjectSetups(projectIds: string[]): Promise<Map<string, ProjectSetup>> {
   if (projectIds.length === 0) return new Map()
   const rows = await getDb()<Array<{ projectId: string; setup: ProjectSetup }>>`
